@@ -1,0 +1,79 @@
+services:
+  hyperdebrid:
+    build: .
+    image: hyperdebrid:1.0.0
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp:size=64m]
+    volumes:
+      - hyper_data:/data
+    ports:
+      - "127.0.0.1:${LOCAL_PORT:-3000}:3000"
+      - "${BT_PORT:-6881}:6881/tcp"
+      - "${BT_PORT:-6881}:6881/udp"
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
+      COMET_URLS: ${COMET_URLS:-http://comet:8000}
+      MAX_DOWNLOADS: ${MAX_DOWNLOADS:-3}
+      MAX_STREAMS: ${MAX_STREAMS:-8}
+      MAX_JOBS: ${MAX_JOBS:-128}
+      CONNECTIONS: ${CONNECTIONS:-160}
+      TRACKERS: ${TRACKERS:-}
+      UPLOAD_KB: ${UPLOAD_KB:-1024}
+      START_TIMEOUT: ${START_TIMEOUT:-25}
+      READ_TIMEOUT: ${READ_TIMEOUT:-60}
+      STALL_SECONDS: ${STALL_SECONDS:-90}
+      RESERVE_MB: ${RESERVE_MB:-1024}
+      CACHE_GB: ${CACHE_GB:-100}
+      LINK_TTL: ${LINK_TTL:-21600}
+      ADMIN_KEY: ${ADMIN_KEY:-}
+      SIGNING_KEY: ${SIGNING_KEY:-}
+  comet:
+    image: g0ldyy/comet@sha256:3dcb2b1802bcc45ea9c1f1206088985baa88a8321ab3cb3408976356bfa8bbb3
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp:size=64m]
+    volumes:
+      - comet_data:/app/data
+    environment:
+      DATABASE_TYPE: sqlite
+      FASTAPI_WORKERS: 1
+      ANIME_MAPPING_ENABLED: "false"
+      STREMTHRU_URL: http://hyperdebrid:3000
+      SCRAPE_JACKETT: ${SCRAPE_JACKETT:-false}
+      JACKETT_API_KEY: ${JACKETT_API_KEY:-}
+      JACKETT_URL: ${JACKETT_URL:-http://jackett:9117}
+      JACKETT_INDEXERS: ${JACKETT_INDEXERS:-[]}
+      JACKETT_GRAB_KNOWN_HASHES: "false"
+      SCRAPE_PROWLARR: ${SCRAPE_PROWLARR:-false}
+      PROWLARR_URL: ${PROWLARR_URL:-http://prowlarr:9696}
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY:-}
+      PROWLARR_INDEXERS: ${PROWLARR_INDEXERS:-[]}
+      INDEXER_LANGUAGES: '["pt"]'
+      LIVE_SCRAPE_TIMEOUT: 10
+      LIVE_TORRENT_CACHE_TTL: 900
+      INDEXER_MANAGER_TIMEOUT: 8
+  proxy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE: ${PUBLIC_URL:-http://localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+volumes:
+  hyper_data:
+  comet_data:
+  certificates:
+  caddy_config:

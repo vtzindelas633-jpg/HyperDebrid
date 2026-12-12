@@ -1,0 +1,16 @@
+{
+    admin off
+    log {
+        level ERROR
+        output discard
+    }
+}
+{$SITE} {
+    request_body {
+        max_size 64KB
+    }
+    header Strict-Transport-Security "max-age=31536000"
+    reverse_proxy hyperdebrid:3000 {
+        flush_interval -1
+    }
+}

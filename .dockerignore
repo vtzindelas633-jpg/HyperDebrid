@@ -1,0 +1,5 @@
+*
+!requirements.txt
+!hyper/
+!hyper/**
+**/__pycache__/

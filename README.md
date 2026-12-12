@@ -1,0 +1,179 @@
+# HyperDebrid v1.0.0
+
+**Maximum Speed. Maximum Stability.**
+
+Servidor pessoal de BitTorrent e reprodução direta para o Stremio. Usa Comet para procurar publicações por IMDb, libtorrent para obter e verificar as peças e o HyperStream Engine para entregar o vídeo por HTTP. O painel e o add-on estão em português brasileiro. Não requer assinatura de debrid.
+
+Use somente arquivos que você possa baixar e redistribuir. O cliente BitTorrent também envia peças aos peers e expõe o IP público da VPS. Confirme as regras da hospedagem e os direitos de cada obra. O software não verifica licenças de conteúdo.
+
+## Instalação rápida
+
+Use Linux x86-64, Git, Docker Engine e o plugin Docker Compose v2 com suporte a `--wait`. Para começar, reserve 2 vCPU, 2 a 4 GiB de RAM, SSD e espaço para as imagens, os torrents inteiros e a reserva de disco. São estimativas de dimensionamento. A vazão necessária depende do bitrate de pico e do número de telas. Para um vídeo de 60 Mbit/s, por exemplo, o servidor precisa entregar mais de 7,5 MB/s continuamente, além do tráfego BitTorrent.
+
+```sh
+git clone https://github.com/vtzindelas633-jpg/HyperDebrid.git
+cd HyperDebrid
+cp .env.example .env
+chmod 600 .env
+docker compose up -d --build
+docker compose ps
+docker compose exec hyperdebrid cat /data/ADMIN_KEY
+```
+
+Também é possível usar `./scripts/install.sh` após o clone. O script cria o arquivo de ambiente quando necessário e aguarda os health checks. O Compose funciona sem arquivo de ambiente e inicia com os valores locais. A primeira execução gera a chave administrativa e a chave de assinatura em um volume protegido. Guarde o valor da chave administrativa em um gerenciador de segredos. Se você já definiu `ADMIN_KEY` no ambiente, use esse valor diretamente.
+
+Acesse [o painel local](http://localhost:3000). A porta HTTP é publicada apenas no loopback. Em uma VPS sem domínio, use um túnel SSH local para administração. O catálogo começa vazio. **A busca requer ao menos uma fonte autorizada configurada.** Nenhuma conta, chave ou lista de indexadores acompanha o projeto.
+
+## Buscas automáticas
+
+O Compose inclui uma instância interna do [Comet](https://github.com/g0ldyy/comet). O HyperDebrid consulta o recurso Stremio de torrents do Comet. O Comet resolve os metadados do IMDb, consulta os indexadores habilitados, interpreta os nomes com RTN e mantém seu próprio cache. O servidor precisa conseguir acessar os provedores de metadados e os indexadores.
+
+1. Cadastre as fontes autorizadas no Jackett ou Prowlarr e teste a busca lá.
+2. Em `.env`, configure um ou ambos os grupos abaixo. Use URLs alcançáveis pelo contêiner Comet. Os nomes de host de exemplo só funcionam se existirem na mesma rede Docker. Estes serviços não acompanham a pilha.
+3. Execute `docker compose up -d --build` após alterar o ambiente. Abra uma obra no Stremio e confira **Diagnósticos** no painel.
+
+```dotenv
+SCRAPE_JACKETT=live
+JACKETT_URL=http://jackett:9117
+JACKETT_API_KEY=
+JACKETT_INDEXERS=["indice-autorizado"]
+SCRAPE_PROWLARR=live
+PROWLARR_URL=http://prowlarr:9696
+PROWLARR_API_KEY=
+PROWLARR_INDEXERS=["1"]
+```
+
+Preencha as chaves dos serviços habilitados. Desative os demais com `false`. A lista vazia `[]` permite que o Comet descubra todos os indexadores saudáveis daquele serviço. Prefira uma lista explícita. Para usar instâncias externas confiáveis, configure `COMET_URLS` com bases separadas por vírgula, sem `/manifest.json`, credenciais HTTP, query ou fragmento. Cada base precisa retornar streams com `infoHash` e `behaviorHints.filename`. Configure a instância para retornar torrents. URLs exclusivas de debrids externos são ignoradas.
+
+O painel permite habilitar e desabilitar instâncias por posição, definir timeout e ajustar o cache de pesquisa. Os endereços e segredos ficam sob controle do operador no ambiente. Se reordenar as URLs, revise as seleções. O status indica o resultado da última consulta HTTP ao Comet. Um HTTP 200 com zero resultados pode refletir uma fonte fora do ar, metadados ausentes, filtros ou uma busca sem correspondências.
+
+## HTTPS e Stremio
+
+1. Aponte um domínio para a VPS. Libere TCP 80 e 443 para o Caddy e mantenha a porta 3000 privada. Para aceitar peers, libere TCP e UDP 6881 e permita tráfego de saída DHT. A rede deve aceitar BitTorrent.
+2. Defina `PUBLIC_URL=https://seu.dominio` e `COMPOSE_PROFILES=https` em `.env`. Use uma origem, sem subdiretório ou barra final. Execute `docker compose up -d --build`. O Caddy solicitará um certificado público e encaminhará Range sem comprimir o vídeo. Verifique `curl -fsS https://seu.dominio/health`.
+3. Entre no painel pelo domínio. Em **Chaves de API**, crie uma chave por pessoa ou dispositivo. Há um perfil que favorece H.264 em 1080p. Salve o segredo exibido uma vez e clique em **Abrir Stremio** ou cole a URL do manifesto na busca de add-ons do aplicativo.
+4. Para reinstalar com uma chave existente, abra `/configure` na origem pública. Em TVs, instale por celular ou computador com a mesma conta e sincronize os complementos. O comportamento depende do cliente e da plataforma. `localhost` em uma TV aponta para a própria TV.
+
+O manifesto individual tem o caminho `/addon/{chave}/manifest.json`. Trate a URL como senha, inclusive no histórico do navegador e na sincronização da conta. Revogar uma chave invalida o manifesto e novos acessos aos links gerados, inclusive novos seeks. Uma resposta HTTP já aberta pode terminar. Use HTTPS com certificado confiável para qualquer acesso remoto.
+
+## Reprodução e classificação
+
+- Filmes usam `tt1234567`. Episódios usam `tt1234567:1:2`. O add-on atende `/addon/{chave}/stream/{movie|series}/{id}.json`. A seleção de séries requer identificação do episódio no arquivo, como S01E02 ou 1x02. Lotes sem numeração reconhecível podem ficar indisponíveis.
+- A consulta usa um pool HTTP assíncrono, concorrência limitada, até três tentativas com espera exponencial, cache por ID e deduplicação por BTIH. O painel informa seeders apenas quando o provedor os relata. A disponibilidade em cache exige o torrent completo verificado pelo libtorrent.
+- O ranking combina cache, peers, seeders, vazão observada ou estimada por oferta, tamanho, resolução, perfil, idioma e proporção histórica de transferências bem-sucedidas. Sem medição, a estimativa é relativa. Nenhuma taxa inventada aparece no painel.
+- PT-BR, PT-PT e dual são inferidos de marcadores no nome. Uma publicação dual sem indicação brasileira permanece sem bandeira. O idioma das faixas, o HDR e os codecs informados antes da reprodução dependem da descrição da fonte.
+- A primeira tentativa espera metadados e peças de inicialização. Para MP4 com índice ao final, o motor prioriza também a cauda. O ffprobe valida vídeo H.264, HEVC ou AV1 com altura real de 1080 ou 2160 linhas. O filtro estrito exclui versões recortadas com outras alturas. Contêineres MKV e MP4 são enviados sem transcodificar, preservando HDR10, HDR10+, Dolby Vision e faixas AAC, AC3 e E-AC3. O aparelho, aplicativo, tela e receptor de áudio precisam suportar o formato.
+- O motor tenta até duas alternativas de mesma resolução, idioma e marcadores técnicos antes de responder. A primeira fonte selecionada fica associada ao link, inclusive em HEAD e seeks. O arquivo não muda no meio da sessão. Cada nova posição prioriza as peças e uma janela de leitura de 2 a 16 MiB. São enviados blocos de até 256 KiB após verificação das peças. Um timeout inicial resulta em 503. Uma interrupção após os cabeçalhos encerra a conexão e permite ao player retomar com Range.
+- O histórico registra transferências HTTP, inclusive intervalos, e não o tempo efetivamente assistido. As taxas BitTorrent são de payload. CPU e RAM refletem o sistema visível ao processo. O gráfico mantém os dois últimos minutos da sessão do navegador.
+
+## API Store v0
+
+Aceita `Authorization: Bearer` com chave individual ou os cabeçalhos `X-StremThru-Store-Name: hyperdebrid` e `X-StremThru-Store-Authorization: Bearer …`. O envelope de sucesso usa `data`. Erros usam `error.type`, `error.code` e `error.message`.
+
+| Método | Caminho | Uso |
+| --- | --- | --- |
+| GET | `/v0/health` | Saúde, sem autenticação |
+| GET | `/v0/store/user` | Conta local. O valor premium indica acesso habilitado no contrato do Comet |
+| GET | `/v0/store/magnets/check?magnet=HASH1,HASH2` | Até 500 hashes. Aceita também parâmetros repetidos |
+| POST | `/v0/store/magnets` | JSON com campo magnet contendo BTIH hexadecimal ou URI magnet |
+| GET | `/v0/store/magnets?limit=50&offset=0` | Lista paginada da chave |
+| GET | `/v0/store/magnets/{hash}` | Estado, arquivos, bytes, peers e taxas |
+| POST | `/v0/store/link/generate` | JSON com campo link obtido em files. Retorna data.link temporário |
+| DELETE | `/v0/store/magnets/{hash}` | Remove a associação e cancela quando não há outros usuários ou leitores |
+| GET, HEAD | `/play/{id}/{assinatura}` | URL assinada. 200, 206 ou 416 para intervalos inválidos ou múltiplos |
+
+O adaptador cobre o subconjunto **Store v0 por magnet** usado pelo cliente Python do Comet e pelo SDK StremThru. Cada chave vê sua lista, mas o cache de hashes e arquivos é compartilhado nesta instalação pessoal. O serviço não implementa upload de .torrent, Usenet nem todos os endpoints do StremThru. O Comet original restringe os nomes de serviços selecionáveis em sua interface. A integração principal usa o add-on HyperDebrid com a busca de torrents do Comet. Não é necessário aplicar patches ou registrar um debrid pago. O teste de contrato instancia diretamente a classe StremThru do Comet com o nome hyperdebrid.
+
+## Operação e limites
+
+| Variável | Padrão | Efeito |
+| --- | --- | --- |
+| PUBLIC_URL | http://localhost:3000 | Origem pública dos links |
+| LOCAL_PORT, BT_PORT | 3000, 6881 | Porta HTTP local e publicação TCP/UDP de peers |
+| COMET_URLS | http://comet:8000 | Instâncias confiáveis de busca |
+| ADMIN_KEY, SIGNING_KEY | Geradas no volume | Sobrescritas opcionais com pelo menos 32 caracteres aleatórios |
+| MAX_DOWNLOADS, MAX_STREAMS | 3, 8 | Vagas de download e respostas simultâneas de vídeo |
+| MAX_JOBS, CONNECTIONS | 128, 160 | Torrents retidos e limite de conexões libtorrent |
+| CACHE_GB, RESERVE_MB | 100, 1024 | Cota inicial em GiB e reserva em MiB |
+| UPLOAD_KB | 1024 | Limite de upload em KiB/s. Zero libera a taxa |
+| START_TIMEOUT, READ_TIMEOUT | 25, 60 | Segundos por tentativa inicial e por espera de leitura |
+| STALL_SECONDS | 90 | Inatividade para recolocar downloads de fundo na fila |
+| LINK_TTL | 21600 | Vida útil em segundos das URLs assinadas |
+| TRACKERS | Vazio | Trackers confiáveis separados por espaços, além de DHT |
+
+A configuração salva pelo painel prevalece sobre a cota inicial. Retenção padrão de 14 dias após o último pedido. Busca em memória por 120 segundos, respostas vazias por 10 segundos. A base do Comet possui retenção independente. A fila prioriza reprodução sobre downloads de fundo. Torrents completos podem continuar semeando. A limpeza considera a cota, a idade e os leitores ativos. O limite de 128 inclui o cache. Ao atingir o máximo, remova itens em **Downloads**.
+
+O diretório de dados guarda as chaves, o SQLite, os metadados e os arquivos em subdiretórios por hash. Após reinicialização o libtorrent volta a verificar o conteúdo local. Isso pode atrasar a disponibilidade de arquivos grandes. Use um único processo Uvicorn por volume. Para mais usuários, dimensione rede, SSD e conexões e considere instâncias externas de Comet com PostgreSQL. O Compose prioriza uso pessoal e executa Comet com SQLite e um worker.
+
+São aceitos torrents públicos com BTIH v1, incluindo híbridos que forneçam v1. O motor baixa o torrent inteiro, priorizando o arquivo solicitado. Um pacote de temporada deve caber no disco. Arquivos não reproduzíveis do pacote também ocupam espaço. Não há suporte a torrents privados ou somente v2. Web seeds, peers e trackers informados pelo cliente não são reutilizados. O motor usa DHT IPv4 e trackers definidos pelo operador. Uma publicação exclusiva de um tracker ausente pode não iniciar. Seeders informados por indexadores podem estar desatualizados. Nenhuma disponibilidade ou velocidade mínima é garantida.
+
+### Segurança
+
+Use apenas instâncias Comet e fontes confiáveis em rede controlada. O serviço não resolve URLs arbitrárias fornecidas pelos usuários. O filtro de IPs do libtorrent bloqueia faixas locais, privadas, multicast e IPv6. Restrinja também o acesso de saída da VPS a redes internas e serviços de metadados de nuvem. O Comet é um serviço independente que pode seguir URLs de download dos indexadores. Não exponha sua porta de administração.
+
+Os segredos individuais são aleatórios e armazenados como SHA-256. O painel exige a chave administrativa e a mantém na memória da aba. Links de vídeo usam HMAC-SHA256, expiração e verificação da conta no banco. A API limita o tamanho de requisições e aplica 600 requisições por minuto por endereço de conexão. Por trás do Caddy, o proxy compartilha esse limite. Não habilite logs de acesso com caminhos completos. O Compose descarta a saída do Comet porque ele pode imprimir sua senha gerada ao iniciar. Os diagnósticos locais registram eventos sem os segredos. Restrinja a leitura do arquivo de ambiente e dos backups.
+
+### Backup e recuperação
+
+Execute `./scripts/backup.sh` com espaço para uma cópia integral dos dados. A aplicação para durante a cópia e reinicia ao final. O script grava em `backups/<data UTC>/` a revisão Git, o ambiente quando existir e `volume.tar.gz` verificado pelo tar. O cache do Comet é reconstruído e os certificados são reemitidos se os volumes correspondentes forem perdidos. Guarde uma cópia criptografada fora do servidor. Para atualizar uma instalação em main sem alterações locais, use `./scripts/update.sh`. O script faz backup, usa avanço rápido do Git e reconstrói os serviços.
+
+Restaure um backup confiável em um clone novo com volume vazio, sem outra pilha usando as mesmas portas. Ajuste o caminho e confira o domínio em `.env`.
+
+```sh
+export BACKUP=/caminho/absoluto/do/backup
+git checkout --detach "$(cat "$BACKUP/revision")"
+if test -f "$BACKUP/production.env"; then install -m 600 "$BACKUP/production.env" .env; fi
+docker compose build hyperdebrid
+docker compose run --rm -T --no-deps --entrypoint tar hyperdebrid -C /data -xzf - < "$BACKUP/volume.tar.gz"
+docker compose up -d --wait
+docker compose ps
+```
+
+Confira chaves e arquivos no painel e aguarde a reverificação. Se houver suspeita de vazamento, troque ADMIN_KEY e SIGNING_KEY, revogue as chaves individuais e reinstale o complemento. Não execute `docker compose down -v` em uma instalação que deva manter os dados.
+
+### Diagnóstico
+
+| Sintoma | Verificação |
+| --- | --- |
+| Nenhuma opção para o título | Teste o índice, os metadados e o acesso do Comet. Confira resolução e episódio |
+| Processando sem progresso | Verifique peers, DHT, NAT, UDP e trackers permitidos |
+| HTTP 403 | Atualize a busca para obter novo link e confira a validade da chave |
+| HTTP 416 | Envie apenas um intervalo de bytes dentro do tamanho do arquivo |
+| HTTP 503 | Verifique espaço, fila, compatibilidade real do arquivo e timeout de peças |
+| Funciona no PC e falha na TV | Confira DNS, certificado, sincronização, codecs e perfil da chave |
+
+## Desenvolvimento e testes
+
+Use Python 3.12, ffmpeg com ffprobe, Node para validar o JavaScript e uv. Os testes de transferência criam vídeos próprios, um seeder e um receptor libtorrent em loopback. Os testes de integração completa usam Python 3.13 e Rust para compilar o parser do Comet.
+
+```sh
+uv venv --python 3.12
+uv pip install -r requirements-dev.txt
+.venv/bin/ruff check hyper tests
+.venv/bin/ruff format --check hyper tests
+node --check hyper/static/app.js
+.venv/bin/python -m pytest -q tests/test_unit.py tests/test_engine.py
+```
+
+O procedimento abaixo inclui o teste de contrato com as revisões analisadas.
+
+```sh
+DEPS=$(mktemp -d)
+git clone https://github.com/g0ldyy/comet.git "$DEPS/comet"
+git -C "$DEPS/comet" checkout --detach a3b75ecbefc494747c30ab484ff86c07c61585f0
+git clone https://github.com/MunifTanjim/stremthru.git "$DEPS/stremthru"
+git -C "$DEPS/stremthru" checkout --detach 827fd8e43191b4f66d5feae852e12ef7470d4116
+uv sync --directory "$DEPS/comet" --python 3.13 --frozen --no-dev
+uv pip install --python "$DEPS/comet/.venv/bin/python" --no-deps "$DEPS/stremthru/sdk/py"
+COMET_DIR="$DEPS/comet" .venv/bin/python -m pytest -q
+```
+
+Sem COMET_DIR, o teste externo é pulado. O teste cria um ID IMDb sintético e metadados locais. Dois servidores de protocolo de teste no mesmo processo anunciam o mesmo arquivo pelos formatos de Jackett e Prowlarr. O Comet original faz a busca e a deduplicação. O teste consome o manifesto e os streams, transfere bytes e usa o cliente de debrid original do Comet e o SDK Python do StremThru. Os testes não acessam catálogos privados e não são copiados para a imagem. A validação de dispositivos físicos, certificados de produção, indexadores de terceiros e desempenho sustentado depende da instalação.
+
+O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v1.0.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
+
+## Projetos e licenças
+
+- [Comet](https://github.com/g0ldyy/comet/tree/a3b75ecbefc494747c30ab484ff86c07c61585f0) • [GPLv3](https://github.com/g0ldyy/comet/blob/a3b75ecbefc494747c30ab484ff86c07c61585f0/LICENSE). Serviço separado via HTTP, imagem oficial fixada por digest. Contratos analisados em `comet/api/endpoints/stream.py`, `comet/debrid/stremthru.py` e nos scrapers de Jackett e Prowlarr.
+- [StremThru](https://github.com/MunifTanjim/stremthru/tree/827fd8e43191b4f66d5feae852e12ef7470d4116) • [MIT](https://github.com/MunifTanjim/stremthru/blob/827fd8e43191b4f66d5feae852e12ef7470d4116/LICENSE). O SDK original em `sdk/py/stremthru/client.py` é usado nos testes. A implementação do servidor Store é independente.
+- [libtorrent](https://www.libtorrent.org/) • BSD. [FFmpeg](https://ffmpeg.org/legal.html) • licenças conforme o build Debian. [Caddy](https://caddyserver.com/) • Apache 2.0. Preserve os avisos e obrigações das distribuições ao redistribuir imagens.

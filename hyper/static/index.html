@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#07090e"><title>HyperDebrid</title>
+<link rel="stylesheet" href="/static/app.css"><script src="/static/app.js" defer></script>
+</head>
+<body>
+<svg class="defs" xmlns="http://www.w3.org/2000/svg"><symbol id="mark" viewBox="0 0 44 36"><path fill="#347aff" d="M10 1h10l-4 13h13L11 35H2l5-17z"/><path fill="#91bdff" d="M34 1h9L33 35H23l4-13H15z"/></symbol></svg>
+<section id="gate">
+<canvas id="waves" aria-hidden="true"></canvas>
+<div class="welcome">
+<div class="brand"><svg><use href="#mark"/></svg>HyperDebrid</div>
+<form id="login">
+<small id="eyebrow">ÁREA RESTRITA</small>
+<h1 id="intro">Acesse o painel</h1><p id="prompt">Use a chave administrativa do seu servidor.</p>
+<label for="secret" id="label">Chave administrativa</label>
+<input id="secret" type="password" autocomplete="current-password" placeholder="Cole sua chave aqui" required>
+<button class="primary" id="submit">Entrar <span>→</span></button>
+<a id="switch" href="/configure">Configurar o Stremio →</a>
+</form>
+<footer>Maximum Speed. Maximum Stability. <b>v1.0.0</b></footer>
+</div>
+</section>
+<div id="dashboard" hidden>
+<aside><div class="brand"><svg><use href="#mark"/></svg>HyperDebrid</div>
+<nav>
+<button data-page="overview" class="selected">Visão geral</button>
+<button data-page="library">Downloads</button>
+<button data-page="history">Reproduções</button>
+<button data-page="access">Chaves de API</button>
+<button data-page="config">Configurações</button>
+<button data-page="logs">Diagnósticos</button>
+</nav>
+<div class="bottom"><a class="primary" href="/configure">Instalar no Stremio →</a><button id="logout">Sair do painel</button></div>
+</aside>
+<main>
+<header><div><small>HYPERDEBRID &nbsp; / &nbsp; V1.0.0</small><h1 id="title">Visão geral</h1></div><span id="live">Conectando</span></header>
+<section id="overview">
+<div id="stats" class="grid"></div>
+<article class="network"><div class="bar"><h2>Tráfego de rede</h2><small>ÚLTIMOS 2 MIN</small></div>
+<canvas id="chart" aria-label="Histórico de tráfego da sessão"></canvas><div class="legend"><i></i>Download <i></i>Upload</div></article>
+<div class="split"><article><h2>Recursos do servidor</h2><div id="resources"></div></article>
+<article><h2>Streams ativos</h2><div id="active"></div></article></div>
+<article><div class="bar"><h2>Fila de downloads</h2><button id="more">Ver todos →</button></div><div id="queue"></div></article>
+</section>
+<section id="library" hidden><article><h2>Downloads e cache</h2><p>Remover um torrent apaga os arquivos para todos os usuários.</p><div id="jobs"></div></article></section>
+<section id="history" hidden><article><h2>Transferências recentes</h2><p>Um avanço ou retorno no vídeo pode iniciar uma nova transferência.</p><div id="plays"></div></article></section>
+<section id="access" hidden>
+<article><h2>Nova chave individual</h2><p>Crie uma chave por dispositivo ou pessoa. O segredo aparece uma única vez.</p>
+<form id="newKey"><label>Nome<input name="name" maxlength="60" placeholder="Ex. TV da sala" required></label>
+<label>Perfil de reprodução<select name="profile"><option value="universal">Todos os formatos</option><option value="h264">Preferir H.264 e 1080p</option></select></label>
+<button class="primary">Criar chave</button></form></article><article><h2>Chaves ativas</h2><div id="users"></div></article></section>
+<section id="config" hidden><form id="settings">
+<article><h2>Cache de mídia</h2><p>Reduzir a cota ou a retenção pode excluir arquivos antigos automaticamente.</p><div class="split">
+<label>Limite em GiB<input type="number" name="quota" min="1" max="100000" required></label>
+<label>Retenção em dias<input type="number" name="days" min="1" max="365" required></label></div></article>
+<article><h2>Busca no Comet</h2><p>Selecione as instâncias na ordem definida em COMET_URLS. As credenciais dos indexadores ficam no servidor.</p><div id="providers"></div>
+<div class="split"><label>Cache de resultados (s)<input type="number" name="ttl" min="5" max="3600" required></label>
+<label>Tempo de busca (s)<input type="number" name="timeout" min="3" max="90" required></label></div></article>
+<button class="primary">Salvar alterações</button></form></section>
+<section id="logs" hidden><article><h2>Última consulta por provedor</h2><div id="health"></div></article><article><h2>Eventos desta sessão do servidor</h2><div id="events"></div></article></section>
+</main></div>
+<dialog id="install"><button id="close" aria-label="Fechar">×</button><h2>Instalar no Stremio</h2>
+<p>Guarde a chave em um local seguro. Quem tiver o link poderá usar seu servidor.</p>
+<label>Chave individual<input readonly id="generated"></label><label>URL do manifesto<input readonly id="manifest"></label>
+<button id="copy">Copiar URL</button><a id="launch" class="primary">Abrir Stremio →</a></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

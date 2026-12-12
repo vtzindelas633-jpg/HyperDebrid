@@ -27,7 +27,10 @@ def credential(root, name):
     if not path.exists():
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
             f.write(secrets.token_urlsafe(36))
-    return path.read_text().strip()
+    value = path.read_text().strip()
+    if len(value) < 32:
+        raise RuntimeError(f"Credencial persistida inválida em {name}")
+    return value
 
 
 def endpoint(url):
@@ -65,6 +68,7 @@ class State:
             CREATE TABLE IF NOT EXISTS jobs(hash TEXT PRIMARY KEY, added INTEGER, last INTEGER, info BLOB);
             CREATE TABLE IF NOT EXISTS owners(hash TEXT, uid TEXT, PRIMARY KEY(hash,uid));
             CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY, uid TEXT, expiry INTEGER, choices TEXT, selected TEXT);
+            CREATE INDEX IF NOT EXISTS tickets_expiry ON tickets(expiry);
             CREATE TABLE IF NOT EXISTS history(ts INTEGER, uid TEXT, name TEXT, hash TEXT, bytes INTEGER, failed INTEGER);
             CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, value TEXT);
         """)

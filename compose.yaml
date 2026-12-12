@@ -32,6 +32,9 @@ services:
       ADMIN_KEY: ${ADMIN_KEY:-}
       SIGNING_KEY: ${SIGNING_KEY:-}
   comet:
+    # O Comet original registra sua senha administrativa gerada no início.
+    logging:
+      driver: "none"
     image: g0ldyy/comet@sha256:3dcb2b1802bcc45ea9c1f1206088985baa88a8321ab3cb3408976356bfa8bbb3
     init: true
     restart: unless-stopped

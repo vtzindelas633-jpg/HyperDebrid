@@ -55,7 +55,13 @@ def test_upstream(tmp_path, monkeypatch):
         STREMTHRU_URL=base,
         PYTHONPATH=str(root),
     )
-    child = subprocess.Popen([exe, "-m", "comet.main"], cwd=tmp_path, env=env)
+    child = subprocess.Popen(
+        [exe, "-m", "comet.main"],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     try:
 
         def healthy():

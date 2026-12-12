@@ -174,6 +174,8 @@ class HyperStream:
                                     raise ValueError
                                 await asyncio.sleep(0.1)
                             f = select(j.files, choice)
+                            if j.state != "cached" and len(j.files) > 1:
+                                j.handle.file_priority(f["index"], 7)
                             root = (self.engine.storage / j.key).resolve()
                             path = (root / f["path"]).resolve()
                             if not path.is_relative_to(root) or not root.is_relative_to(
@@ -186,6 +188,7 @@ class HyperStream:
                             value = request.headers.get("range")
                             a, b = byte_range(value, f["size"])
                             await buffer(j, f, a, min(b - a + 1, MB), 4 * MB)
+                        self.s.verify(tid, sig)
                         self.s.sql(
                             "UPDATE tickets SET selected=? WHERE id=?",
                             (json.dumps(choice), tid),

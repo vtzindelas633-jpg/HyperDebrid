@@ -217,3 +217,63 @@ async def _connect(engine, key, port):
         while key not in engine.jobs or engine.jobs[key].state != "processing":  # noqa: ASYNC110
             await asyncio.sleep(0.1)
         engine.jobs[key].handle.connect_peer(("127.0.0.1", port))
+
+
+@pytest.mark.parametrize(("height", "status"), [(2160, 206), (720, 503)])
+def test_mkv(tmp_path, monkeypatch, height, status):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("RESERVE_MB", "1")
+    monkeypatch.setenv("START_TIMEOUT", "6")
+    path = tmp_path / (
+        "Teste.S02E03.2160p.mkv" if height == 2160 else "Teste.S02E03.1080p.mkv"
+    )
+    width = 3840 if height == 2160 else 1280
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=blue:size={width}x{height}",
+            "-frames:v",
+            "3",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-threads",
+            "2",
+            str(path),
+        ],
+        check=True,
+    )
+    server = local()
+    key = seed(server, path)
+    app = create(local)
+    with TestClient(app) as client:
+        admin = {"Authorization": "Bearer " + (tmp_path / "data/ADMIN_KEY").read_text()}
+        token = client.post("/admin/keys", headers=admin, json={"name": "TV"}).json()[
+            "key"
+        ]
+        uid = client.get(
+            "/v0/store/user", headers={"Authorization": "Bearer " + token}
+        ).json()["data"]["id"]
+        engine = app.state.engine
+        link = client.portal.call(
+            engine.s.ticket,
+            uid,
+            [dict(hash=key, episode=[2, 3], res=2160 if height == 2160 else 1080)],
+        )
+        task = client.portal.start_task_soon(
+            _connect, engine, key, server.listen_port()
+        )
+        response = client.get(urlsplit(link).path, headers={"Range": "bytes=0-99"})
+        task.result()
+        assert response.status_code == status
+        if status == 206:
+            assert response.content == path.read_bytes()[:100]
+            assert response.headers["content-type"] == "video/x-matroska"
+        else:
+            assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"

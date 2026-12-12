@@ -1,4 +1,5 @@
 import asyncio
+import json
 import math
 import re
 import time
@@ -161,7 +162,6 @@ class Search:
                                 body.extend(chunk)
                                 if len(body) > 4 * 1024**2:
                                     raise ValueError
-                            import json
 
                             rows = json.loads(body)["streams"]
                             if not isinstance(rows, list):
@@ -223,28 +223,35 @@ class Search:
             reverse=True,
         )[:24]
         streams = []
-        for row in ranked:
-            choices = [row] + [
-                other
-                for other in ranked
-                if other != row
-                and all(other[k] == row[k] for k in ("res", "language", "tags"))
-            ][:2]
-            j = jobs.get(row["hash"])
-            cached = j and j.state == "cached"
-            detail = " | ".join(filter(None, [row["language"], *row["tags"]]))
-            if "PT-BR" in detail:
-                detail = "🇧🇷 " + detail
-            status = "💾 Cache disponível" if cached else "🧲 Sob demanda"
-            if row["seeds"] is not None and not cached:
-                status += f" • {row['seeds']} seeders"
-            desc = "\n".join(filter(None, [detail, status, row["title"]]))
-            streams.append(
-                dict(
-                    name=f"⚡ HyperDebrid | {row['res']}p",
-                    description=desc,
-                    url=self.s.ticket(user["uid"], choices),
-                    behaviorHints=dict(notWebReady=True, filename=row["title"]),
+        self.s.sql("BEGIN")
+        try:
+            for row in ranked:
+                choices = [row] + [
+                    other
+                    for other in ranked
+                    if other != row
+                    and all(other[k] == row[k] for k in ("res", "language", "tags"))
+                ][:2]
+                j = jobs.get(row["hash"])
+                cached = j and j.state == "cached"
+                detail = " | ".join(filter(None, [row["language"], *row["tags"]]))
+                if "PT-BR" in detail:
+                    detail = "🇧🇷 " + detail
+                status = "💾 Cache disponível" if cached else "🧲 Sob demanda"
+                if row["seeds"] is not None and not cached:
+                    status += f" • {row['seeds']} seeders"
+                desc = "\n".join(filter(None, [detail, status, row["title"]]))
+                streams.append(
+                    dict(
+                        name=f"⚡ HyperDebrid | {row['res']}p",
+                        description=desc,
+                        url=self.s.ticket(user["uid"], choices),
+                        behaviorHints=dict(notWebReady=True, filename=row["title"]),
+                    )
                 )
-            )
+        except Exception:
+            self.s.sql("ROLLBACK")
+            raise
+        else:
+            self.s.sql("COMMIT")
         return dict(streams=streams, cacheMaxAge=0)

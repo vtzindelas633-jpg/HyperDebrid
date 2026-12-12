@@ -6,7 +6,6 @@ import os
 import re
 import time
 import weakref
-from pathlib import Path
 
 from fastapi import HTTPException, Response
 from starlette.responses import StreamingResponse
@@ -80,7 +79,10 @@ async def probe(job, file, path):
     mp4 = path.suffix.lower() == ".mp4"
     await buffer(job, file, 0, MB, 3 * MB)
     if mp4:
-        await buffer(job, file, max(0, file["size"] - 2 * MB), 2 * MB, 0)
+        with path.open("rb") as source:
+            header = await asyncio.to_thread(source.read, min(MB, file["size"]))
+        if b"moov" not in header:
+            await buffer(job, file, max(0, file["size"] - 2 * MB), 2 * MB, 0)
     job.handle.flush_cache()
     proc = await asyncio.create_subprocess_exec(
         "ffprobe",

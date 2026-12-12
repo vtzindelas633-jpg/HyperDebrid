@@ -1,0 +1,175 @@
+import subprocess
+import time
+from urllib.parse import urlsplit
+
+import libtorrent as lt
+import pytest
+from fastapi.testclient import TestClient
+
+from hyper.api import create
+
+
+def local():
+    return lt.session(
+        dict(
+            listen_interfaces="127.0.0.1:0",
+            enable_dht=False,
+            enable_lsd=False,
+            enable_natpmp=False,
+            enable_upnp=False,
+        )
+    )
+
+
+def movie(root, name="Teste.1080p.PT-BR.mp4"):
+    path = root / name
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1920x1080:rate=24",
+            "-t",
+            "5",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "2",
+            "-preset",
+            "ultrafast",
+            "-movflags",
+            "+faststart",
+            str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+def seed(session, path):
+    fs = lt.file_storage()
+    fs.add_file(path.name, path.stat().st_size)
+    torrent = lt.create_torrent(fs, 256 * 1024, lt.create_torrent.v1_only)
+    lt.set_piece_hashes(torrent, str(path.parent))
+    info = lt.torrent_info(torrent.generate())
+    p = lt.add_torrent_params()
+    p.ti = info
+    p.save_path = str(path.parent)
+    p.flags |= lt.torrent_flags.seed_mode
+    p.flags &= ~(lt.torrent_flags.paused | lt.torrent_flags.auto_managed)
+    session.add_torrent(p)
+    return str(info.info_hashes().v1)
+
+
+def wait_for(fn, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        result = fn()
+        if result:
+            return result
+        time.sleep(0.15)
+    pytest.fail("Tempo excedido")
+
+
+def test_progress(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("START_TIMEOUT", "12")
+    monkeypatch.setenv("RESERVE_MB", "1")
+    server = local()
+    video = movie(tmp_path)
+    copy = tmp_path / "Segundo.1080p.mp4"
+    copy.write_bytes(video.read_bytes())
+    hashes = [seed(server, path) for path in (video, copy)]
+    expected = video.read_bytes()
+    print("Tamanho", len(expected))
+    app = create(local)
+    with TestClient(app) as client:
+        admin = {"Authorization": "Bearer " + (tmp_path / "data/ADMIN_KEY").read_text()}
+        key = client.post(
+            "/admin/keys", headers=admin, json={"name": "Celular"}
+        ).json()["key"]
+        headers = {
+            "X-StremThru-Store-Name": "hyperdebrid",
+            "X-StremThru-Store-Authorization": "Bearer " + key,
+        }
+        base = "/v0/store/magnets"
+        assert client.get(base).status_code == 401
+        for k in hashes:
+            r = client.post(
+                base,
+                headers=headers,
+                json={
+                    "magnet": "magnet:?xt=urn:btih:"
+                    + k
+                    + "&ws=http://127.0.0.1/private"
+                },
+            )
+            assert r.json()["data"]["status"] == "queued"
+        engine = app.state.engine
+        wait_for(lambda: all(j.state == "processing" for j in engine.jobs.values()))
+        for j in engine.jobs.values():
+            assert not j.handle.url_seeds()
+            j.handle.set_download_limit(1024 * 1024)
+            j.handle.connect_peer(("127.0.0.1", server.listen_port()))
+        job = engine.jobs[hashes[0]]
+        try:
+            wait_for(lambda: all(j.files for j in engine.jobs.values()), 8)
+        finally:
+            print(
+                [(j.state, j.peers, j.reason, j.done) for j in engine.jobs.values()],
+                engine.s.events,
+            )
+        check = base + "/check?magnet=" + ",".join(hashes)
+        assert (
+            client.get(check, headers=headers).json()["data"]["items"][0]["status"]
+            == "unknown"
+        )
+        data = client.get(base + "/" + job.key, headers=headers).json()["data"]
+        link = client.post(
+            "/v0/store/link/generate",
+            headers=headers,
+            json={"link": data["files"][0]["link"]},
+        ).json()["data"]["link"]
+        url = urlsplit(link).path
+        assert client.get(url + "a").status_code == 403
+        response = client.get(url, headers={"Range": "bytes=0-65535"})
+        print("Primeiro trecho", response.status_code, job.done, engine.s.events)
+        assert response.status_code == 206 and response.content == expected[:65536]
+        assert job.done < len(expected) and not job.handle.status().is_seeding
+        assert response.headers["content-range"] == f"bytes 0-65535/{len(expected)}"
+        assert "content-encoding" not in response.headers
+        assert (
+            client.get(url, headers={"Range": "bytes=-1024"}).content
+            == expected[-1024:]
+        )
+        assert (
+            client.get(url, headers={"Range": "bytes=1024-2047"}).content
+            == expected[1024:2048]
+        )
+        assert client.get(url, headers={"Range": "bytes=999999999-"}).status_code == 416
+        assert client.head(url).headers["content-length"] == str(len(expected))
+        wait_for(lambda: all(j.state == "cached" for j in engine.jobs.values()), 35)
+        assert (
+            client.get(check, headers=headers).json()["data"]["items"][0]["status"]
+            == "cached"
+        )
+        assert client.delete(base + "/" + hashes[1], headers=headers).status_code == 200
+        assert client.get(base, headers=headers).json()["data"]["total_items"] == 1
+    server.pause()
+    with TestClient(create(local)) as client:
+        wait_for(
+            lambda: (
+                client.get(base + "/" + hashes[0], headers=headers).json()["data"][
+                    "status"
+                ]
+                == "cached"
+            )
+        )
+        assert client.get(url).content == expected
+        uid = client.get("/v0/store/user", headers=headers).json()["data"]["id"]
+        client.delete("/admin/keys/" + uid, headers=admin)
+        assert client.get(url).status_code == 403
+        assert client.get(base, headers=headers).status_code == 401

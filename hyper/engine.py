@@ -7,7 +7,7 @@ import re
 import shutil
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import libtorrent as lt
@@ -96,7 +96,7 @@ class Job:
             id=self.key,
             hash=self.key,
             name=self.handle.name() if self.files else self.key,
-            added_at=datetime.fromtimestamp(self.added, timezone.utc).isoformat(),
+            added_at=datetime.fromtimestamp(self.added, UTC).isoformat(),
             magnet="magnet:?xt=urn:btih:" + self.key,
             files=self.files,
             private=False,

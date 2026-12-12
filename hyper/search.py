@@ -87,11 +87,7 @@ def parse(item, episode):
         or not episode_match(title, episode, False)
     ):
         return
-    metadata = (
-        labels(title) or labels(str(item.get("name", "")))
-        if not re.search(r"(?i)\b(?:720p|480p|1080i|4320p)\b", title)
-        else None
-    )
+    metadata = labels(title + " " + str(item.get("name", "")))
     if not metadata:
         return
     seeds = re.search(r"👤\s*(\d{1,9})", str(item.get("description", "")))
@@ -151,7 +147,9 @@ class Search:
         async with self.limit:
             for attempt in range(3):
                 try:
-                    async with asyncio.timeout(self.s.options["timeout"] / 3):
+                    async with asyncio.timeout(
+                        self.s.options["timeout"] * (0.75 if attempt == 0 else 0.125)
+                    ):
                         async with self.client.stream(
                             "GET",
                             f"{url}/stream/{kind}/{mid}.json",

@@ -95,7 +95,7 @@ class Job:
         return dict(
             id=self.key,
             hash=self.key,
-            name=self.handle.name() if self.files else self.key,
+            name=self.files[0]["path"].split("/")[0] if self.files else self.key,
             added_at=datetime.fromtimestamp(self.added, UTC).isoformat(),
             magnet="magnet:?xt=urn:btih:" + self.key,
             files=self.files,
@@ -193,7 +193,7 @@ class Engine:
 
     def admit(self, j):
         ti = j.handle.torrent_file()
-        fs = ti.files()
+        fs = ti.layout()
         if (
             ti.priv()
             or not 0 < fs.num_files() <= 5000
@@ -251,6 +251,8 @@ class Engine:
         now = time.monotonic()
         slots = self.limit
         for j in list(self.jobs.values()):
+            if j.key not in self.jobs:
+                continue
             h = j.handle
             st = h.status(0)
             j.speed, j.upload, j.peers = (
@@ -294,6 +296,19 @@ class Engine:
                 continue
             j.state = "downloading" if j.files else "processing"
             slots -= 1
+        # A waiting player may preempt a background transfer, never another reader.
+        waiting = sum(
+            1
+            for j in self.jobs.values()
+            if j.state == "queued" and j.readers and j.retry <= now
+        )
+        for old in sorted(self.jobs.values(), key=lambda x: x.changed):
+            if slots >= waiting:
+                break
+            if not old.readers and old.state in ("processing", "downloading"):
+                old.handle.pause()
+                old.state = "queued"
+                slots += 1
         for j in sorted(self.jobs.values(), key=lambda x: (-x.readers, x.changed)):
             if slots <= 0:
                 break

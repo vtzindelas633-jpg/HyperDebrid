@@ -173,3 +173,47 @@ def test_progress(tmp_path, monkeypatch):
         client.delete("/admin/keys/" + uid, headers=admin)
         assert client.get(url).status_code == 403
         assert client.get(base, headers=headers).status_code == 401
+
+
+def test_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("MAX_DOWNLOADS", "1")
+    monkeypatch.setenv("START_TIMEOUT", "5")
+    monkeypatch.setenv("RESERVE_MB", "1")
+    video = movie(tmp_path)
+    seeder = local()
+    key = seed(seeder, video)
+    app = create(local)
+    with TestClient(app) as c:
+        admin = {"Authorization": "Bearer " + (tmp_path / "data/ADMIN_KEY").read_text()}
+        token = c.post("/admin/keys", headers=admin, json={"name": "Smart TV"}).json()[
+            "key"
+        ]
+        headers = {"Authorization": "Bearer " + token}
+        uid = c.get("/v0/store/user", headers=headers).json()["data"]["id"]
+        engine = app.state.engine
+        choices = [dict(hash="c" * 40, res=1080), dict(hash=key, res=1080)]
+        link = c.portal.call(engine.s.ticket, uid, choices)
+        task = c.portal.start_task_soon(_connect, engine, key, seeder.listen_port())
+        response = c.get(urlsplit(link).path, headers={"Range": "bytes=8192-8321"})
+        task.result()
+        assert (
+            response.status_code == 206
+            and response.content == video.read_bytes()[8192:8322]
+        )
+        assert c.get("/admin/status", headers=admin).json()["history"][1]["failed"]
+        assert (
+            c.get(urlsplit(link).path, headers={"Range": "bytes=0-7"}).content
+            == video.read_bytes()[:8]
+        )
+        wrong = c.portal.call(engine.s.ticket, uid, [dict(hash=key, res=2160)])
+        assert c.get(urlsplit(wrong).path).status_code == 503
+
+
+async def _connect(engine, key, port):
+    import asyncio
+
+    async with asyncio.timeout(14):
+        while key not in engine.jobs or engine.jobs[key].state != "processing":  # noqa: ASYNC110
+            await asyncio.sleep(0.1)
+        engine.jobs[key].handle.connect_peer(("127.0.0.1", port))

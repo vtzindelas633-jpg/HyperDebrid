@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from indexers import serve_indexers
 from test_engine import local, movie, seed, wait_for
 
 from hyper.api import create
@@ -32,6 +33,8 @@ def test_upstream(tmp_path, monkeypatch):
     file = movie(tmp_path, "Teste.2025.1080p.WEB-DL.H264.PT-BR.mp4")
     seeder = local()
     btih = seed(seeder, file)
+    service, calls = serve_indexers(file, btih)
+    provider = f"http://127.0.0.1:{service.server_port}"
     env = dict(
         os.environ,
         DATABASE_TYPE="sqlite",
@@ -40,6 +43,15 @@ def test_upstream(tmp_path, monkeypatch):
         FASTAPI_HOST="127.0.0.1",
         FASTAPI_PORT="18329",
         USE_GUNICORN="False",
+        SCRAPE_JACKETT="live",
+        JACKETT_URL=provider,
+        JACKETT_API_KEY=os.urandom(16).hex(),
+        JACKETT_INDEXERS='["authorized"]',
+        JACKETT_GRAB_KNOWN_HASHES="false",
+        SCRAPE_PROWLARR="live",
+        PROWLARR_URL=provider,
+        PROWLARR_API_KEY=os.urandom(16).hex(),
+        PROWLARR_INDEXERS='["1"]',
         STREMTHRU_URL=base,
         PYTHONPATH=str(root),
     )
@@ -75,6 +87,7 @@ def test_upstream(tmp_path, monkeypatch):
                 "manifest.json", f"stream/movie/{mid}.json"
             )
             streams = c.get(endpoint).json()["streams"]
+            assert calls == {"jackett", "prowlarr"}
             assert len(streams) == 1 and "PT-BR" in streams[0]["description"]
 
             def connect():
@@ -100,6 +113,8 @@ def test_upstream(tmp_path, monkeypatch):
             )
             subprocess.run(args, cwd=tmp_path, env=env, check=True, timeout=45)
     finally:
+        service.shutdown()
+        service.server_close()
         child.terminate()
         child.wait(timeout=25)
         server.should_exit = True

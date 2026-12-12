@@ -106,7 +106,8 @@ class State:
 
     def verify(self, tid, sig):
         if not hmac.compare_digest(
-            hmac.digest(self.secret, tid.encode(), "sha256").hex().encode(), sig.encode()
+            hmac.digest(self.secret, tid.encode(), "sha256").hex().encode(),
+            sig.encode(),
         ):
             raise HTTPException(403, "Assinatura inválida")
         row = self.sql(

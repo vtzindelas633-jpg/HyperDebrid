@@ -9,7 +9,6 @@ from comet.core.models import database
 from comet.debrid.stremthru import StremThru as CometStore
 from comet.services.debrid_cache import shutdown_cache_writes
 from comet.utils.http_client import HttpSession
-from RTN import parse
 from stremthru import StremThru
 
 
@@ -19,24 +18,12 @@ async def run():
     mid, btih, title, size = sys.argv[1:]
     await database.connect()
     try:
-        if sys.argv[0].endswith("upstream.py") and os.getenv("PREPARE"):
-            # The only catalog fixture is a generated video. Use Comet's actual RTN parser.
+        if os.getenv("PREPARE"):
+            # Only supply metadata for the synthetic IMDb ID. Torrents come from HTTP.
             await database.execute(
                 """INSERT INTO media_metadata_cache(media_id,title,year,metadata_updated_at,aliases_updated_at)
                     VALUES(:id,'Teste',2025,:ts,:ts)""",
                 {"id": "imdb:" + mid, "ts": time.time()},
-            )
-            await database.execute(
-                """INSERT INTO torrents(media_id,info_hash,title,file_index,seeders,size,tracker,parsed_json,updated_at)
-                VALUES(:id,:hash,:name,0,1,:size,'Local',:parsed,:ts)""",
-                dict(
-                    id=mid,
-                    hash=btih,
-                    name=title,
-                    size=int(size),
-                    parsed=parse(title).model_dump_json(),
-                    ts=time.time(),
-                ),
             )
             return
         sdk = StremThru(server, auth={"store": "hyperdebrid", "token": key}).store

@@ -16,7 +16,23 @@ mkdir -p data/torrents
 if [ ! -f data/android.env ]; then
     grep -E '^(SCRAPE_|JACKETT_|PROWLARR_)' .env.example >data/android.env
 fi
+if [[ -s data/host.pid ]] && kill -0 "$(cat data/host.pid)" 2>/dev/null; then
+    echo 'HyperCloud já iniciado'
+    exit 1
+fi
+echo $$ >data/host.pid
+rm -f data/stop data/ready data/recovery.json
+source scripts/host.sh
+prepare_host
+host_loop &
+helper=$!
 echo 'Configuração dos indexadores em data/android.env'
 termux-wake-lock || true
-trap 'termux-wake-unlock || true' EXIT
+cleanup_host() {
+    kill "$helper" 2>/dev/null || true
+    wait "$helper" || true
+    rm -f data/host.pid
+    termux-wake-unlock || true
+}
+trap cleanup_host EXIT
 proot-distro login hypercloud --isolated --bind "$PWD:/srv" --work-dir /srv -- /bin/bash /srv/scripts/android-guest.sh

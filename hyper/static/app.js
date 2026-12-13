@@ -156,8 +156,17 @@ function render(data){
     if(n===null){row($('resources'),name,'','Sem leitura');continue}
     el('progress',null,row($('resources'),name,'',fmt(n)+'%').firstChild).value=n/100
   }
+  row($('resources'),'Conexões','Limite atual',String(cloud.connections))
+  row($('resources'),'CPU / SoC','Temperatura',cloud.temperature==null?'Sem leitura':fmt(cloud.temperature)+' °C')
+  if(data.start_ms!=null)row($('resources'),'Último início','Primeiro bloco no servidor',fmt(data.start_ms)+' ms')
+  const rec=cloud.recovery
+  for(const [name,v] of Object.entries(rec.services||{})){
+    row($('resources'),name,(v.rss?bytes(v.rss)+' • ':'')+v.recoveries+' recuperações',v.status)
+  }
+  if(rec.dns)row($('resources'),'DuckDNS','',rec.dns)
+  if(rec.expiry)row($('resources'),'HTTPS',[rec.tls,rec.renewal].filter(Boolean).join(' • '),date(rec.expiry))
   row($('resources'),'Espaço livre','',bytes(data.free))
-  list('active',data.streams,'Nenhuma reprodução em andamento.',(p,s)=>row(p,s.name,bytes(s.bytes),bytes(s.speed)+'/s'))
+  list('active',data.streams,'Nenhuma reprodução em andamento.',(p,s)=>row(p,s.name,bytes(s.bytes)+' • '+bytes(s.buffer||0)+' à frente'+(s.start_ms!=null?' • '+fmt(s.start_ms)+' ms':''),bytes(s.speed)+'/s'))
   list('queue',data.jobs.filter(j=>j.status!=='cached').slice(0,4),'Fila vazia.',job)
   list('jobs',data.jobs,'Nenhum download registrado.',job)
   list('plays',data.history,'Sem transferências recentes.',(p,h)=>row(p,h.name,date(h.ts),h.failed?'Falha':bytes(h.bytes)))

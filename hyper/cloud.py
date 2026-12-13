@@ -2,6 +2,7 @@
 
 import asyncio
 import ipaddress
+import json
 import os
 import socket
 import time
@@ -99,9 +100,20 @@ class HyperCloud:
                     if i < len(self.s.providers)
                 )
             )
+        recovery = {}
+        if os.getenv("HYPERCLOUD_MODE"):
+            try:
+                sample = json.loads((self.s.root / "recovery.json").read_text())
+                if time.time() - sample["ts"] < 45:
+                    recovery = sample
+            except (ValueError, OSError, KeyError, TypeError):
+                pass
         host = self.host
         return dict(
             enabled=self.enabled,
+            recovery=recovery,
+            temperature=self.engine.temp,
+            connections=self.engine.connections,
             host=host,
             local=host in ("localhost", "127.0.0.1", "::1"),
             limit=self.engine.slots,
@@ -113,3 +125,30 @@ class HyperCloud:
             ],
             platform=os.getenv("HYPERCLOUD_MODE", "Linux"),
         )
+
+
+def temperature():
+    """Only use identified CPU/SoC sensors, never infer battery temperature."""
+    try:
+        for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
+            try:
+                name = (zone / "type").read_text().lower()
+                if "cpu" in name or "soc" in name:
+                    raw = float((zone / "temp").read_text())
+                    value = raw / 1000 if raw > 200 else raw
+                    if 0 < value < 130:
+                        return round(value, 1)
+            except (OSError, ValueError):
+                continue
+    except OSError:
+        pass
+    return None
+
+
+def connection_budget(limit, available, cpu, temp, active):
+    pressure = (
+        (available is not None and available < 384 * 1024**2)
+        or (cpu or 0) >= 90
+        or (temp or 0) >= 75
+    )
+    return min(limit, max(8, limit // (3 if pressure else 1 if active else 2)))

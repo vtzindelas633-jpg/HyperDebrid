@@ -1,6 +1,7 @@
 import asyncio
 import hmac
 import json
+import os
 import re
 import secrets
 import shutil
@@ -23,6 +24,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from .cloud import HyperCloud
 from .engine import Engine, infohash
+from .recovery import private
 from .search import Search
 from .state import State, digest
 from .stream import HyperStream
@@ -74,6 +76,13 @@ class Guard:
             self.bucket.clear()
             self.window = int(time.monotonic() / 60)
         peer = scope["client"][0] if scope.get("client") else "-"
+        if (
+            os.getenv("HYPERCLOUD_MODE")
+            and path.startswith("/admin/")
+            and peer != "127.0.0.1"
+            and not private(peer)
+        ):
+            return await error(403, "Somente rede doméstica")(scope, receive, send)
         self.bucket[peer] += 1
         if self.bucket[peer] > 600:
             return await error(429, "Limite de solicitações excedido")(
@@ -278,7 +287,7 @@ def create(session_factory=None):
         return dict(
             id="org.hyperdebrid.personal",
             name="HyperDebrid",
-            version="1.1.1",
+            version="1.2.0",
             description="Filmes e séries de fontes autorizadas • 1080p",
             resources=["stream"],
             types=["movie", "series"],
@@ -333,6 +342,7 @@ def create(session_factory=None):
             free=shutil.disk_usage(s.root).free,
             jobs=jobs,
             streams=list(stream.active.values()),
+            start_ms=stream.start_ms,
             history=[
                 dict(r)
                 for r in s.sql("SELECT * FROM history ORDER BY rowid DESC LIMIT 40")

@@ -31,7 +31,7 @@ jobs:
           docker compose config -q
           for f in scripts/*.sh; do bash -n "$f"; done
       - name: Testar unidade, transferência e persistência
-        run: python -m pytest -q tests/test_unit.py tests/test_engine.py
+        run: python -m pytest -q tests/test_unit.py tests/test_engine.py tests/test_cloud.py tests/test_sources.py
       - name: Testar os clientes originais e os conectores de busca
         run: |
           git clone https://github.com/g0ldyy/comet.git "$RUNNER_TEMP/comet"
@@ -107,7 +107,7 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           for tag in "$GITHUB_REF_NAME" latest; do
-            docker tag hyperdebrid:1.1.0 "$image:$tag"
+            docker tag hyperdebrid:1.1.1 "$image:$tag"
             docker push "$image:$tag"
           done
   release:

@@ -19,7 +19,7 @@
 <button class="primary" id="submit">Entrar <span>→</span></button>
 <a id="switch" href="/configure">Configurar o Stremio →</a>
 </form>
-<footer>Maximum Speed. Maximum Stability. <b>v1.1.0</b></footer>
+<footer>Maximum Speed. Maximum Stability. <b>v1.1.1</b></footer>
 </div>
 </section>
 <div id="dashboard" hidden>
@@ -35,7 +35,7 @@
 <div class="bottom"><a class="primary" href="/configure">Instalar no Stremio →</a><button id="logout">Sair do painel</button></div>
 </aside>
 <main>
-<header><div><small>HYPERCLOUD CONTROL CENTER &nbsp; / &nbsp; V1.1.0</small><h1 id="title">Visão geral</h1></div><span id="live">Conectando</span></header>
+<header><div><small>HYPERCLOUD CONTROL CENTER &nbsp; / &nbsp; V1.1.1</small><h1 id="title">Visão geral</h1></div><span id="live">Conectando</span></header>
 <section id="overview">
 <article class="hub">
 <div class="bar"><div><small id="mode"></small><h2 id="server">HyperDebrid</h2></div>
@@ -64,7 +64,7 @@
 <div class="split"><label>Cache de resultados (s)<input type="number" name="ttl" min="5" max="3600" required></label>
 <label>Tempo de busca (s)<input type="number" name="timeout" min="3" max="90" required></label></div></article>
 <button class="primary">Salvar alterações</button></form></section>
-<section id="logs" hidden><article><h2>Última consulta por provedor</h2><div id="health"></div></article><article><h2>Eventos desta sessão do servidor</h2><div id="events"></div></article></section>
+<section id="logs" hidden><article><h2>Rede BitTorrent</h2><div id="network"></div><p>Uma resposta do tracker não garante peers disponíveis. Zero nós DHT pode indicar inicialização ou bloqueio de UDP.</p></article><article><h2>Diagnóstico dos torrents</h2><div id="libtorrent"></div></article><article><h2>Última consulta por provedor</h2><div id="health"></div></article><article><h2>Eventos desta sessão do servidor</h2><div id="events"></div></article></section>
 </main></div>
 <dialog id="install"><button id="close" aria-label="Fechar">×</button><h2>Instalar no Stremio</h2>
 <p>Guarde a chave em um local seguro. Quem tiver o link poderá usar seu servidor.</p>

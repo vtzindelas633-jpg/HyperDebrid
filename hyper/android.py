@@ -94,6 +94,18 @@ async def main():
         UPLOAD_KB="256",
         COMET_URLS=cfg.get("COMET_URLS", "http://127.0.0.1:18080"),
     )
+    for name in (
+        "TRACKERS",
+        "ARCHIVE_ITEMS",
+        "START_TIMEOUT",
+        "METADATA_TIMEOUT",
+        "READ_TIMEOUT",
+        "STALL_SECONDS",
+        "CONNECTIONS",
+        "UPLOAD_KB",
+    ):
+        if name in cfg:
+            hd[name] = cfg[name]
     cmd = [
         sys.executable,
         "-m",

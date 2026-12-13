@@ -163,6 +163,20 @@ function render(data){
   list('plays',data.history,'Sem transferências recentes.',(p,h)=>row(p,h.name,date(h.ts),h.failed?'Falha':bytes(h.bytes)))
   list('events',data.events,'Sem eventos.',(p,e)=>row(p,e.message,date(e.time)))
   list('users',data.users,'Nenhuma chave criada.',(p,u)=>action(row(p,u.name,u.profile==='universal'?'Todos os formatos':'Preferir H.264'), 'Revogar','/admin/keys/'+u.uid))
+  const net=data.network
+  $('network').replaceChildren()
+  row($('network'),'Porta de escuta',net.listening?'Aberta no dispositivo':'Indisponível',String(net.port))
+  row($('network'),'DHT',net.dht?'Em execução':'Desativada',net.nodes===null?'Aguardando':net.nodes+' nós')
+  list('libtorrent',data.jobs,'Sem torrents.',(p,j)=>{
+    const d=j.diagnostics
+    const parts=[states[j.status],d.metadata?'Com metadados':'Aguardando metadados',
+      j.peers+' peers conectados',d.seeds+' seeds',d.known+' peers conhecidos',d.candidates+' candidatos',
+      d.trackers+' trackers',d.announces+' anúncios',d.tracker_peers+' peers reportados pelos trackers',d.dht_peers+' reportados pela DHT',
+      d.tracker_errors+' falhas de tracker',d.tracker_error?'Último código '+d.tracker_error:'',
+      d.archive?'Archive • '+d.archive+' • '+bytes(d.web_bytes)+' • '+bytes(d.web_rate)+'/s':'',
+      d.web,d.playback,d.last_error,j.reason]
+    row(p,j.name,parts.filter(Boolean).join(' · '))
+  })
   $('health').replaceChildren()
   data.providers.forEach((v,i)=>row($('health'),'Comet '+(i+1),v.ts?date(v.ts):'Sem consulta',v.ok?v.count+' resultados • '+v.ms+' ms':v.ts?'Indisponível':''))
   if(!initialized){

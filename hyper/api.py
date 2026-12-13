@@ -123,6 +123,7 @@ def create(session_factory=None):
                 runner, *search.pending.values(), return_exceptions=True
             )
             await search.client.aclose()
+            await e.close()
             e.session.pause()
             e.jobs.clear()
             e.session = None
@@ -274,7 +275,7 @@ def create(session_factory=None):
         return dict(
             id="org.hyperdebrid.personal",
             name="HyperDebrid",
-            version="1.1.0",
+            version="1.1.1",
             description="Filmes e séries de fontes autorizadas • 1080p",
             resources=["stream"],
             types=["movie", "series"],
@@ -317,6 +318,12 @@ def create(session_factory=None):
     async def status():
         jobs = [j.public() for j in e.jobs.values()]
         return dict(
+            network=dict(
+                dht=e.session.is_dht_running(),
+                nodes=e.dht_nodes,
+                listening=e.session.is_listening(),
+                port=e.session.listen_port(),
+            ),
             cpu=e.cpu,
             cloud=await cloud.status(),
             ram=e.ram,

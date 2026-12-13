@@ -1,7 +1,7 @@
 services:
   hyperdebrid:
     build: .
-    image: hyperdebrid:1.1.0
+    image: hyperdebrid:1.1.1
     init: true
     restart: unless-stopped
     read_only: true
@@ -23,7 +23,9 @@ services:
       CONNECTIONS: ${CONNECTIONS:-160}
       TRACKERS: ${TRACKERS:-}
       UPLOAD_KB: ${UPLOAD_KB:-1024}
-      START_TIMEOUT: ${START_TIMEOUT:-25}
+      START_TIMEOUT: ${START_TIMEOUT:-75}
+      METADATA_TIMEOUT: ${METADATA_TIMEOUT:-60}
+      ARCHIVE_ITEMS: ${ARCHIVE_ITEMS-tt1254207=big_buck_bunny_1080p_stereo}
       READ_TIMEOUT: ${READ_TIMEOUT:-60}
       STALL_SECONDS: ${STALL_SECONDS:-90}
       RESERVE_MB: ${RESERVE_MB:-1024}

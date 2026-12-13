@@ -12,7 +12,7 @@ fi
 if ! proot-distro login hypercloud -- /bin/true >/dev/null 2>&1; then
     proot-distro install "$image" --name hypercloud
 fi
-mkdir -p data
+mkdir -p data/torrents
 if [ ! -f data/android.env ]; then
     grep -E '^(SCRAPE_|JACKETT_|PROWLARR_)' .env.example >data/android.env
 fi

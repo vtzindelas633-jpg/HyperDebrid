@@ -112,6 +112,25 @@ def test_upstream(tmp_path, monkeypatch):
             peer.start()
             r = c.get(streams[0]["url"], headers={"Range": "bytes=5-150"})
             peer.join()
+            assert streams[0]["url"].startswith(base + "/play/")
+            # Close a real socket in mid-response, then resume at the first missing byte.
+            with c.stream("GET", streams[0]["url"]) as response:
+                first = next(response.iter_bytes(chunk_size=65536))
+            resumed = c.get(
+                streams[0]["url"], headers={"Range": f"bytes={len(first)}-"}
+            )
+            assert (
+                resumed.status_code == 206
+                and first + resumed.content == file.read_bytes()
+            )
+            assert (
+                c.get(streams[0]["url"], headers={"Range": "bytes=-512"}).content
+                == file.read_bytes()[-512:]
+            )
+            assert (
+                c.get(streams[0]["url"], headers={"Range": "bytes=0-511"}).content
+                == first[:512]
+            )
             assert r.status_code == 206 and r.content == file.read_bytes()[5:151]
             wait_for(lambda: app.state.engine.jobs[btih].state == "cached")
             assert (

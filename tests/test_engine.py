@@ -240,7 +240,12 @@ def test_mkv(tmp_path, monkeypatch, height, status):
             "-frames:v",
             "3",
             "-c:v",
-            "libx264",
+            "libx265" if height == 1080 else "libx264",
+            *(
+                ["-x265-params", "pools=1:frame-threads=1:log-level=error"]
+                if height == 1080
+                else []
+            ),
             "-preset",
             "ultrafast",
             "-threads",

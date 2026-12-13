@@ -135,6 +135,8 @@ def test_slow_piece_boundary_and_interruption(tmp_path):
     params.save_path = str(tmp_path)
     session = local()
     handle = session.add_torrent(params)
+    # Mirror Engine.admit: add_piece during the initial disk check may be dropped.
+    wait_for(lambda: handle.status().state == lt.torrent_status.downloading)
     job = SimpleNamespace(
         piece=block,
         total=len(payload),

@@ -1,4 +1,4 @@
-# HyperDebrid v2.2.0 — Ultra Speed
+# HyperDebrid v2.2.1 — Silo Hybrid Edition
 
 **Maximum Speed. Maximum Stability. Maximum Availability.**
 
@@ -6,7 +6,25 @@ Servidor pessoal de BitTorrent e reprodução direta para o Stremio. Usa Comet p
 
 Use somente arquivos que você possa baixar e redistribuir. O cliente BitTorrent também envia peças aos peers e expõe o IP público da VPS. Confirme as regras da hospedagem e os direitos de cada obra. O software não verifica licenças de conteúdo.
 
-## O que mudou na v2.2.0
+## v2.2.1 • Busca e reprodução
+
+O add-on compartilha a consulta entre clientes do mesmo título. Comet, o catálogo autorizado e os indexadores diretos podem responder em paralelo. Assim que há candidatos utilizáveis, o servidor dá aos demais provedores entre 50 e 180 ms para complementar a lista. Sem resultado, aguarda até cinco segundos ou o limite configurado, o que for menor. A busca em curso continua com limites de tempo e concorrência. Abra novamente o título para receber candidatos tardios. O Stremio também pode manter sua própria cópia.
+
+O SQLite guarda até 128 listas, condicionadas ao prazo e à configuração das fontes. Metadados do Archive ausentes são consultados novamente. Uma lista expirada pode ser servida por mais 30 segundos durante a atualização. O diagnóstico manual espera o resultado completo. Falhas repetidas suspendem temporariamente cada provedor. O histórico de taxa e tempo de metadados pesa por até sete dias dentro da categoria de disponibilidade. Continuam valendo o filtro Full HD, a preferência PT-BR e a validação com FFprobe.
+
+### TorrServer Silo.3 opcional
+
+O [código oficial](https://github.com/YouROK/TorrServer/tree/5e9eb50daf1d4ff01ab02e132ccd4f99a98dc09a) avisa que o Silo está em desenvolvimento inicial. A versão estável indicada pelo GitHub durante a avaliação foi MatriX.152, de outra linha de API. Não foi assumida equivalência dos protocolos. A integração usa somente [Silo.3](https://github.com/YouROK/TorrServer/releases/tag/Silo.3), baixado diretamente da publicação oficial. O binário não é distribuído neste repositório.
+
+O Termux verifica o SHA-256 fixado em `scripts/silo.sh` antes da execução, confere a versão e continua com libtorrent se o download ou a verificação falhar. Reserve cerca de 40 MB adicionais. **O libtorrent continua padrão** pelo menor custo e menor tempo até o quadro nos testes locais. Para experimentar, defina `SILO_ENABLED=true` em `data/android.env` e execute `bash scripts/cloud.sh restart`. Para desativar, mude para `false` e reinicie. No Docker o padrão continua sendo libtorrent. Essa opção é independente das chaves e do link de instalação.
+
+O HyperCloud inicia o binário nativo fora do PRoot somente com demanda. A API usa loopback em 18091 e credencial privada gerada localmente. O tráfego P2P do Silo usa 6883 e o libtorrent mantém a porta 6882. A primeira configuração pode exigir um reinício do Silo. Há um limite de quatro partidas consecutivas antes de uma pausa de 90 segundos. O processo termina após o uso ou perda do sinal periódico. O cache de peças do Silo em RAM é de 32 MiB, com 16 conexões estabelecidas por torrent, dois processadores lógicos e meta flexível de 96 MiB para o runtime Go. O RSS total pode ser maior.
+
+O libtorrent obtém os metadados. A integração usa login de proprietário, configuração e lista de bloqueio da API oficial, envio temporário do torrent saneado e leituras HTTP 206 por hash e índice. O Silo pode fornecer peças de uma reprodução nova por vez, sem Archive, cache prévio, padding ou peças acima de 4 MiB. O libtorrent fica em modo de envio durante esse transporte. O HyperDebrid verifica BTIH, layout, intervalo e SHA-1 das peças antes do cache comum. A contingência libera o recebimento pelo libtorrent para o mesmo hash. Nenhuma troca de arquivo após o início do vídeo. O Silo não resolve por si só a ausência de metadados ou peers.
+
+[Resultados, método e limites da v2.2.1](docs/validacao-2.2.1.md)
+
+## Recursos preservados da v2.2.0
 
 - O libtorrent escuta no IPv4 da rota UDP, porta 6882. Sem IPv4 local detectado, usa loopback até a rota voltar. O supervisor do Android recria o processo gerenciado quando muda o IP. A sessão Linux reconfigura os sockets, preservando os handles. Com zero nós DHT há até três tentativas de recuperação com espera crescente. Um IP novo ou nós ativos reiniciam o contador. Após seis falhas rápidas de um serviço gerenciado, o supervisor faz uma pausa de cinco minutos.
 - A busca favorece o cache concluído, seguido por HTTPS com peças verificadas recentemente, transferências observadas, metadados e fontes desconhecidas. Dentro de cada grupo entram idioma, codec, tamanho, peers, velocidade, histórico e tempo até o primeiro envio. Seeders anunciados não comprovam que a fonte está online.
@@ -15,25 +33,21 @@ Use somente arquivos que você possa baixar e redistribuir. O cliente BitTorrent
 - O FFprobe processa um cabeçalho por vez. As dimensões e o codec validados ficam no SQLite por hash e índice. Cada peça HTTPS é verificada antes de entrar no libtorrent, mesmo quando o intervalo cruza arquivos. O buffer inicial varia de 256 KiB a 1 MiB, sujeito ao tamanho das peças e ao cabeçalho. Um salto pode cancelar uma leitura HTTPS distante quando existe apenas um leitor.
 - Não houve transcodificação adicional. As limitações de codec, rede e execução em segundo plano continuam valendo. A proteção SSRF, o domínio HTTPS, a assinatura dos links e as chaves existentes foram mantidos.
 
-### Decisão sobre o Silo
-
-Não foi possível identificar o repositório ou a revisão do Silo usado no MyDebrid. O [homônimo Silo Server](https://github.com/Silo-Server/silo-server) é um servidor de mídia em Go com licença AGPL. Seu [código de reprodução direta](https://github.com/Silo-Server/silo-server/blob/4ff6fdc2884ea6161170d5d64da7494a9062767b/internal/playback/directplay.go) usa `http.ServeContent` para fornecer intervalos de arquivos. A documentação e as dependências consultadas não comprovam equivalência com o motor BitTorrent solicitado nem execução em PRoot. Sem identificação e ganhos medidos nas mesmas condições, o HyperDebrid mantém apenas o libtorrent. Não foi realizado comparativo Silo × libtorrent.
-
 ## Diagnóstico de reprodução
 
 Desde a v2.1.0, o servidor prioriza leitores, reaproveita vagas de tarefas antigas sem dados e libera a preparação quando o cliente desconecta. O motor solicita novamente metadados corrompidos e aguarda a gravação das peças antes do FFprobe. O supervisor publica um horário em `data/ready` após verificar as respostas de saúde. Um marcador vazio ou antigo não comprova que os serviços estão ativos.
 
 **Sob demanda** indica descoberta. Metadados e contagens de seeders não garantem transferência. **Transferindo** exige tráfego observado. **Cache disponível** indica conclusão pelo libtorrent. A interface omite fontes em falha recente. O Archive depende de HTTPS público, intervalos corretos e peças íntegras. Um tracker pode estar inacessível mesmo com o vídeo disponível via HTTPS. Sem dados verificados, espaço suficiente ou formato compatível, o servidor ainda pode devolver 503. Veja a fase da falha nos diagnósticos e confira a reserva de armazenamento. Testes Linux e ARM64 não substituem testes físicos no Galaxy A32 e na TV.
 
-## Atualizar da v2.1.0 no Termux ARM64
+## Atualizar da v2.2.0 no Termux ARM64
 
 O atualizador solicita a parada do supervisor e aguarda a confirmação. Execute na instalação existente.
 
 ```sh
-cd ~/HyperDebrid && git fetch origin tag v2.2.0 && bash -c "$(git show v2.2.0:scripts/update-termux.sh)"
+cd ~/HyperDebrid && git fetch origin tag v2.2.1 && bash -c "$(git show v2.2.1:scripts/update-termux.sh)"
 ```
 
-No commit oficial v2.1.0, o atualizador aceita o ajuste local não preparado para commit em `hyper/engine.py` que troca a interface de escuta para IPv4 via UDP ou `lan_address` na porta 6882. Guarda a cópia e o diff em `backups/`, volta à árvore original durante a troca e repõe a cópia local no rollback. O teste usou uma alteração equivalente em clone descartável Linux com um lançador de teste no lugar do Termux. A edição exata do celular não estava disponível. Se houver outras alterações rastreadas ou o padrão não for reconhecido, a atualização para antes de desligar o serviço.
+Nos commits oficiais v2.1.0 e v2.2.0, o atualizador aceita o ajuste local não preparado para commit em `hyper/engine.py` que troca a interface de escuta para IPv4 via UDP ou `lan_address` na porta 6882. Guarda a cópia e o diff em `backups/`, volta à árvore original durante a troca e repõe a cópia local no rollback. O teste usou uma alteração equivalente em clone descartável Linux com um lançador de teste no lugar do Termux. A edição exata do celular não estava disponível. Se houver outras alterações rastreadas ou o padrão não for reconhecido, a atualização para antes de desligar o serviço.
 
 O Git baixa a tag antes de trocar os arquivos. O atualizador recusa alterações locais em arquivos rastreados, salva a revisão e cria um backup privado em `backups/`. Só então muda o código e inicia o supervisor em segundo plano. Funciona também em um clone da tag antiga com HEAD destacado. A distribuição hypercloud, o ambiente Python e o FFmpeg são reutilizados. A lista de dependências é a mesma. A URL pública, o manifesto, as chaves do add-on e a base SQLite permanecem válidos.
 
@@ -187,7 +201,7 @@ Use o Termux de 64 bits atualizado pelo F-Droid ou pelo repositório oficial. O 
 pkg update
 pkg install git -y
 cd "$HOME"
-git clone --branch v2.2.0 https://github.com/vtzindelas633-jpg/HyperDebrid.git
+git clone --branch v2.2.1 https://github.com/vtzindelas633-jpg/HyperDebrid.git
 cd HyperDebrid
 bash scripts/termux.sh
 ```
@@ -380,7 +394,7 @@ COMET_DIR="$DEPS/comet" .venv/bin/python -m pytest -q
 
 Sem COMET_DIR, o teste externo é pulado. O teste cria um ID IMDb sintético e metadados locais. Duas rotas de protocolo em um servidor HTTP de teste anunciam o mesmo arquivo pelos formatos de Jackett e Prowlarr. O Comet original faz a busca e a deduplicação. O teste consome o manifesto e os streams, transfere bytes e usa o cliente de debrid original do Comet e o SDK Python do StremThru. Os testes não acessam catálogos privados e não são copiados para a imagem. A validação de dispositivos físicos, certificados de produção, indexadores de terceiros e desempenho sustentado depende da instalação.
 
-O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v2.2.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
+O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v2.2.1` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
 
 ## Projetos e licenças
 

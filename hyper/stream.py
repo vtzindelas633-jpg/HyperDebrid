@@ -126,8 +126,26 @@ async def probe(job, file, path, state, slots):
         if b"moov" not in header:
             await buffer(job, file, max(0, file["size"] - 2 * MB), 2 * MB, 0)
             await flush(job)
-    async with slots:
-        return await inspect_video(job, idx, path, mp4, state)
+    for extra in (0, 2 * MB, 6 * MB):
+        if extra:
+            await buffer(job, file, 0, extra, extra)
+            if mp4:
+                await buffer(job, file, max(0, file["size"] - extra), extra, 0)
+            await flush(job)
+        try:
+            async with slots:
+                return await inspect_video(job, idx, path, mp4, state)
+        except (ValueError, TimeoutError, FileNotFoundError):
+            # Sparse files may expose the container before its track descriptors.
+            # Only definitive format mismatches should exclude the source.
+            if (
+                idx in job.invalid
+                or job.state == "cached"
+                or extra >= file["size"]
+                or extra == 6 * MB
+            ):
+                raise
+            job.diag["probe_retry"] = job.diag.get("probe_retry", 0) + 1
 
 
 async def inspect_video(job, idx, path, mp4, state):
@@ -162,7 +180,9 @@ async def inspect_video(job, idx, path, mp4, state):
             proc.kill()
             await proc.wait()
     videos = json.loads(stdout).get("streams", [])
-    if not videos:
+    if not videos or not all(
+        videos[0].get(k) for k in ("width", "height", "codec_name")
+    ):
         raise ValueError("Cabeçalho insuficiente")
     if (
         videos[0].get("field_order") in ("tt", "bb", "tb", "bt")
@@ -287,6 +307,10 @@ class HyperStream:
             return choice, j, f, path, spans
         except (TimeoutError, OSError, ValueError, RuntimeError) as exc:
             j.diag["playback"] = phase + " • " + type(exc).__name__
+            if isinstance(exc, ValueError) and str(exc).startswith(
+                ("Cabeçalho insuficiente", "Vídeo incompatível")
+            ):
+                j.diag["playback"] = str(exc)
             self.s.event(f"Falha em {phase} • {j.key[:10]} • {type(exc).__name__}")
             j.failures[tuple(choice.get("episode") or [])] = int(time.time())
             self.record(uid, choice.get("title", "Magnet"), j, 0, True)

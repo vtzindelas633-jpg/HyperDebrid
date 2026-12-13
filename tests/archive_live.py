@@ -94,6 +94,7 @@ def verify(root):
                         "-",
                     ],
                     timeout=100,
+                    stderr=subprocess.PIPE,
                 )
                 assert first.count(b"\n0,") == 1
                 print(
@@ -110,6 +111,13 @@ def verify(root):
                     "RSS_KiB",
                     resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                 )
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                report = client.get("/admin/status", headers=admin).json()
+                for job in report["jobs"]:
+                    print(job["status"], job["bytes"], job["diagnostics"])
+                raise RuntimeError(
+                    "FFmpeg interrompido: " + type(exc).__name__
+                ) from None
             finally:
                 server.should_exit = True
                 task.result(10)

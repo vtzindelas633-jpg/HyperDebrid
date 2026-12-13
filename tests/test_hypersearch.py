@@ -1,5 +1,6 @@
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -178,7 +179,17 @@ def test_wizard(tmp_path, monkeypatch):
                 == 400
             )
             assert c.put(path, headers=auth, json=dict(selected=selected)).is_success
-            report = c.post("/admin/search/tt9000001", headers=auth).json()
+            gate = threading.Barrier(4)
+
+            def concurrent_search(_):
+                gate.wait(timeout=5)
+                return c.post("/admin/search/tt9000001", headers=auth).json()
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                reports = list(pool.map(concurrent_search, range(4)))
+            report = reports[0]
+            assert all(r["accepted"] == 1 for r in reports)
+            assert len(queries) == 4
             assert set(queries) == {"tt9000001", "Original", "Um Filme", "Outro Nome"}
             assert report["accepted"] == 1 and report["errors"]["Comet 1"] == "HTTP 503"
             assert sum(report["counts"].values()) == 5 and len(report["drops"]) == 4

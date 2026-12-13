@@ -117,6 +117,8 @@ class Job:
     web_last: float = 0
     web_retry: float = 0
     web_task: asyncio.Task | None = None
+    flushed: asyncio.Event = field(default_factory=asyncio.Event)
+    probes_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     web_cursor: int = 0
     requested: int | None = None
     archive: str = ""
@@ -167,6 +169,10 @@ class Engine:
         self.session.apply_settings(
             {"min_reconnect_time": 5, "close_redundant_connections": False}
         )
+        mask = self.session.get_settings()["alert_mask"]
+        self.session.apply_settings(
+            {"alert_mask": mask | int(lt.alert.category_t.storage_notification)}
+        )
         self.jobs = {}
         self.sources = Sources(state)
         self.dht_nodes = None
@@ -193,6 +199,9 @@ class Engine:
         self.storage = state.root / "files"
         self.storage.mkdir(exist_ok=True)
         for row in state.sql("SELECT * FROM jobs ORDER BY added").fetchall():
+            if not HASH.fullmatch(str(row["hash"])):
+                self.s.event("Registro ignorado • BTIH inválido")
+                continue
             self.restore(row)
 
     def restore(self, row):
@@ -202,12 +211,17 @@ class Engine:
         # Rebuild from the BTIH alone. Never trust tr, ws, xs, x.pe or paths in a URL.
         p = lt.parse_magnet_uri("magnet:?xt=urn:btih:" + key)
         entry = self.sources.entries.get(key)
-        if entry and not row["info"]:
-            p.ti = lt.torrent_info(b"d4:info" + entry.info + b"e")
         if row["info"]:
-            p.ti = lt.torrent_info(b"d4:info" + row["info"] + b"e")
-            if str(p.ti.info_hashes().v1) != key:
-                raise ValueError("Hash divergente")
+            try:
+                ti = lt.torrent_info(b"d4:info" + row["info"] + b"e")
+                if str(ti.info_hashes().v1) != key:
+                    raise ValueError
+                p.ti = ti
+            except (RuntimeError, ValueError, TypeError):
+                self.s.sql("UPDATE jobs SET info=NULL WHERE hash=?", (key,))
+                self.s.event("Metadados inválidos • nova obtenção • " + key[:10])
+        if not p.ti and entry:
+            p.ti = lt.torrent_info(b"d4:info" + entry.info + b"e")
         p.save_path = str(self.storage / key)
         p.trackers = list(
             dict.fromkeys(
@@ -229,7 +243,25 @@ class Engine:
             "SELECT choices FROM selections WHERE hash=?", (key,)
         ).fetchone()
         if selection:
-            self.jobs[key].choices = json.loads(selection[0])
+            try:
+                choices = json.loads(selection[0])
+                if isinstance(choices, list):
+                    self.jobs[key].choices = [
+                        c
+                        for c in choices
+                        if isinstance(c, dict)
+                        and (c.get("idx") is None or type(c["idx"]) is int)
+                        and (
+                            not c.get("episode")
+                            or (
+                                isinstance(c["episode"], list)
+                                and len(c["episode"]) == 2
+                                and all(type(x) is int for x in c["episode"])
+                            )
+                        )
+                    ]
+            except (ValueError, TypeError):
+                self.s.event("Seleção inválida ignorada")
         saved = self.s.sql(
             "SELECT item FROM archive_sources WHERE hash=?", (key,)
         ).fetchone()
@@ -240,8 +272,36 @@ class Engine:
         now = int(time.time())
         self.wake.set()
         if key not in self.jobs:
-            if len(self.jobs) >= int(os.getenv("MAX_JOBS", "128")):
-                raise HTTPException(503, "Fila cheia")
+            limit = int(os.getenv("MAX_JOBS", "128"))
+            if len(self.jobs) >= limit:
+                # Reclaim only abandoned empty records, never evict active media.
+                for old in sorted(self.jobs.values(), key=lambda x: x.last):
+                    if (
+                        old.readers
+                        or old.done
+                        or old.peers
+                        or old.web_task
+                        or old.web_bytes
+                    ):
+                        continue
+                    if (
+                        old.state != "failed"
+                        and not old.attempts
+                        and old.last > now - 90
+                    ):
+                        continue
+                    if old.handle.status(0).total_done or old.state in (
+                        "cached",
+                        "partial",
+                    ):
+                        continue
+                    self.remove(old.key, keep_files=True)
+                    if len(self.jobs) < limit:
+                        break
+                if len(self.jobs) >= limit and (
+                    not choice or len(self.jobs) >= limit + 1
+                ):
+                    raise HTTPException(503, "Fila cheia", headers={"Retry-After": "3"})
             row = dict(hash=key, added=now, last=now, info=None)
             self.restore(row)
             self.s.sql("INSERT INTO jobs VALUES(:hash,:added,:last,:info)", row)
@@ -271,6 +331,10 @@ class Engine:
         for url in tracker_hints((trackers or []) + (entry.trackers if entry else [])):
             job.handle.add_tracker({"url": url})
         job.last = now
+        if choice:
+            job.web_retry = 0
+            if not job.peers:
+                job.announced = 0
         job.retry = 0
         if job.state == "failed" and not job.reason.startswith("Metadados"):
             job.handle.clear_error()
@@ -278,7 +342,7 @@ class Engine:
             job.reason = ""
         return job
 
-    def remove(self, key, uid=None):
+    def remove(self, key, uid=None, keep_files=False):
         job = self.jobs.get(key)
         if not job:
             raise HTTPException(404, "Magnet inexistente")
@@ -299,7 +363,9 @@ class Engine:
             job.web_task.cancel()
         self.s.sql("DELETE FROM archive_sources WHERE hash=?", (key,))
         self.s.sql("DELETE FROM selections WHERE hash=?", (key,))
-        self.session.remove_torrent(job.handle, lt.options_t.delete_files)
+        self.session.remove_torrent(
+            job.handle, 0 if keep_files else lt.options_t.delete_files
+        )
         self.s.sql("DELETE FROM jobs WHERE hash=?", (key,))
         self.s.sql("DELETE FROM owners WHERE hash=?", (key,))
         del self.jobs[key]
@@ -333,7 +399,7 @@ class Engine:
             return
         new = j.targets | {index}
         size = self.allocation(j, j.files, new)
-        if sum(x.size for x in self.jobs.values()) - j.size + size > self.quota():
+        if self.reserved(j) + size > self.quota():
             raise ValueError("Espaço insuficiente para este episódio")
         j.size = size
         j.targets = new
@@ -345,6 +411,13 @@ class Engine:
             j.state = "queued"
             j.changed = time.monotonic()
             self.wake.set()
+
+    def reserved(self, exclude=None):
+        return sum(
+            x.done if x.state in ("failed", "queued") else max(x.done, x.size)
+            for x in self.jobs.values()
+            if x is not exclude
+        )
 
     def admit(self, j):
         ti = j.handle.torrent_file()
@@ -392,7 +465,7 @@ class Engine:
         size = self.allocation(j, files, j.targets)
         quota = self.quota()
         for old in sorted(list(self.jobs.values()), key=lambda x: x.last):
-            if size + sum(x.size for x in self.jobs.values()) <= quota or size > quota:
+            if size + self.reserved(j) <= quota or size > quota:
                 break
             if (
                 old.state in ("cached", "partial")
@@ -400,12 +473,17 @@ class Engine:
                 and old.last < time.time() - 60
             ):
                 self.remove(old.key)
-        pending = sum(max(0, x.size - x.done) for x in self.jobs.values())
+        pending = sum(
+            max(0, x.size - x.done)
+            for x in self.jobs.values()
+            if x is not j and x.state in ("processing", "downloading")
+        )
         if (
-            size + sum(x.size for x in self.jobs.values()) > quota
-            or pending + size - j.done
+            size + self.reserved(j) > quota
+            or pending + max(0, size - j.done)
             > shutil.disk_usage(self.storage).free - self.reserve
         ):
+            j.retry = time.monotonic() + 30
             return j.fail("Espaço ou cota insuficiente")
         j.piece = ti.piece_length()
         j.files = files
@@ -435,11 +513,10 @@ class Engine:
                 if isinstance(exc, httpx.HTTPStatusError)
                 else type(exc).__name__
             )
-            j.web_retry = time.monotonic() + min(60, 2 ** min(count, 6))
+            j.web_retry = time.monotonic() + min(
+                8 if j.readers else 60, 2 ** min(count, 6)
+            )
             self.s.event("Web seed • " + j.diag["web"])
-        finally:
-            j.web_task = None
-            self.wake.set()
 
     def pump(self, j, now):
         if not j.archive or j.web_task or now < j.web_retry or j.piece > 8 * MIB:
@@ -475,9 +552,21 @@ class Engine:
             if first is None:
                 return
         last = min(total - 1, first + max(1, 4 * MIB // j.piece) - 1)
+        if j.diag.get("failures"):
+            last = first
         j.web_task = asyncio.create_task(self.fetch_web(j, first, last))
         self.tasks.add(j.web_task)
-        j.web_task.add_done_callback(self.tasks.discard)
+
+        def finished(task):
+            self.tasks.discard(task)
+            if task is j.web_task:
+                j.web_task = None
+                self.wake.set()
+            if not task.cancelled() and task.exception():
+                j.diag["web"] = type(task.exception()).__name__
+                j.web_retry = time.monotonic() + 3
+
+        j.web_task.add_done_callback(finished)
 
     async def read_verified(self, j, index):
         # have_piece can precede disk writeback. Read via libtorrent's disk queue.
@@ -514,7 +603,9 @@ class Engine:
             j = self.jobs.get(str(alert.handle.info_hashes().v1))
             if not j:
                 continue
-            if isinstance(alert, lt.read_piece_alert):
+            if isinstance(alert, lt.cache_flushed_alert):
+                j.flushed.set()
+            elif isinstance(alert, lt.read_piece_alert):
                 future = self.reads.get((j.key, alert.piece))
                 if future and not future.done():
                     future.set_result(
@@ -649,9 +740,22 @@ class Engine:
                 j.state = "cached"
                 continue
             if (
-                now - j.changed > float(os.getenv("STALL_SECONDS", "90"))
+                now - j.changed
+                > min(
+                    float(os.getenv("STALL_SECONDS", "90")),
+                    12
+                    if not j.peers
+                    and not j.web_task
+                    and any(
+                        x.state == "queued" and x.retry <= now
+                        for x in self.jobs.values()
+                    )
+                    else float("inf"),
+                )
                 and not j.readers
             ):
+                if j.web_task:
+                    j.web_task.cancel()
                 h.pause()
                 j.state = "queued"
                 j.attempts += 1
@@ -661,7 +765,25 @@ class Engine:
             if j.files:
                 self.pump(j, now)
             slots -= 1
-        # A waiting player may preempt a background transfer, never another reader.
+        # A waiting reader can replace an idle preparation without waiting for its full timeout.
+        for old in self.jobs.values():
+            if slots > 0 or not any(
+                x.state == "queued" and x.readers and x.retry <= now
+                for x in self.jobs.values()
+            ):
+                break
+            if (
+                old.readers
+                and old.state in ("processing", "downloading")
+                and not old.peers
+                and not old.web_task
+                and now - old.changed > 8
+            ):
+                old.handle.pause()
+                old.state = "queued"
+                old.retry = now + 3
+                slots += 1
+        # Active readers preempt background transfers.
         waiting = sum(
             1
             for j in self.jobs.values()
@@ -675,6 +797,7 @@ class Engine:
                     old.web_task.cancel()
                 old.handle.pause()
                 old.state = "queued"
+                old.changed = now
                 slots += 1
         for j in sorted(self.jobs.values(), key=lambda x: (-x.readers, x.changed)):
             if slots <= 0:
@@ -684,6 +807,9 @@ class Engine:
                 j.state = "queued"
                 j.reason = ""
             if j.state == "queued" and j.retry <= now:
+                if j.files and self.reserved() + max(0, j.size - j.done) > self.quota():
+                    j.retry = now + 5
+                    continue
                 j.handle.resume()
                 j.state = "processing"
                 j.changed = now
@@ -691,18 +817,19 @@ class Engine:
 
     def clean(self):
         self.s.prune()
-        used = sum(j.size for j in self.jobs.values())
+        used = sum(j.done for j in self.jobs.values())
         for j in sorted(list(self.jobs.values()), key=lambda x: x.last):
             if j.readers:
                 continue
             if time.time() - j.last > 86400 * self.s.options["days"] or (
                 used > self.quota() and j.state in ("cached", "partial")
             ):
-                used -= j.size
+                used -= j.done
                 self.remove(j.key)
         if shutil.disk_usage(self.storage).free < self.reserve:
             for j in self.jobs.values():
                 if j.state == "downloading":
+                    j.retry = time.monotonic() + 30
                     j.fail("Reserva de disco atingida")
 
     async def run(self):

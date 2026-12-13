@@ -98,18 +98,26 @@ async def buffer(job, file, pos, count, lookahead):
             await asyncio.sleep(0.04)
 
 
+async def flush(job):
+    if job.state != "cached":
+        job.flushed.clear()
+        job.handle.flush_cache()
+        await asyncio.wait_for(job.flushed.wait(), 4)
+
+
 async def probe(job, file, path):
     idx = file["index"]
     if idx in job.probes:
         return job.probes[idx]
     mp4 = path.suffix.lower() == ".mp4"
     await buffer(job, file, 0, MB, 3 * MB)
+    await flush(job)
     if mp4:
         with path.open("rb") as source:
             header = await asyncio.to_thread(source.read, min(MB, file["size"]))
         if b"moov" not in header:
             await buffer(job, file, max(0, file["size"] - 2 * MB), 2 * MB, 0)
-    job.handle.flush_cache()
+            await flush(job)
     proc = await asyncio.create_subprocess_exec(
         "ffprobe",
         "-v",
@@ -161,6 +169,7 @@ class MediaResponse(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
+            await self.body_iterator.aclose()
             self.release()
 
 
@@ -180,13 +189,39 @@ class HyperStream:
         )
 
     async def play(self, request, tid, sig):
+        # Stop waiting for metadata, FFprobe or a slot when the player abandons a seek.
+        async def disconnected():
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+
+        watcher = asyncio.create_task(disconnected())
+        preparing = asyncio.create_task(self.prepare(request, tid, sig))
+        delivered = False
+        try:
+            await asyncio.wait(
+                (watcher, preparing), return_when=asyncio.FIRST_COMPLETED
+            )
+            if watcher.done():
+                raise HTTPException(408, "Requisição interrompida")
+            response = preparing.result()
+            delivered = True
+            return response
+        finally:
+            watcher.cancel()
+            preparing.cancel()
+            results = await asyncio.gather(preparing, watcher, return_exceptions=True)
+            if not delivered and isinstance(results[0], MediaResponse):
+                results[0].release()
+
+    async def prepare(self, request, tid, sig):
         requested = time.monotonic()
         self.s.verify(tid, sig)
-        if self.slots.locked():
+        try:
+            await asyncio.wait_for(self.slots.acquire(), 3)
+        except TimeoutError:
             raise HTTPException(
                 503, "Limite de streams atingido", headers={"Retry-After": "5"}
-            )
-        await self.slots.acquire()
+            ) from None
         handed_off = False
         try:
             async with self.locks.setdefault(tid, asyncio.Lock()):
@@ -197,7 +232,7 @@ class HyperStream:
                     if ticket["selected"]
                     else json.loads(ticket["choices"])
                 )
-                for choice in choices:
+                for n, choice in enumerate(choices):
                     j = self.engine.jobs.get(choice["hash"])
                     if (
                         not ticket["selected"]
@@ -205,9 +240,14 @@ class HyperStream:
                         or j.state != "cached"
                         or time.time() - j.last >= 30
                     ):
-                        j = self.engine.add(
-                            choice["hash"], uid, choice.get("trackers"), choice
-                        )
+                        try:
+                            j = self.engine.add(
+                                choice["hash"], uid, choice.get("trackers"), choice
+                            )
+                        except HTTPException as exc:
+                            if exc.status_code != 503 or n + 1 == len(choices):
+                                raise
+                            continue
                     j.readers += 1
                     try:
                         phase = "metadados"
@@ -236,7 +276,8 @@ class HyperStream:
                                 self.engine.storage
                             ):
                                 raise ValueError
-                            height = await probe(j, f, path)
+                            async with j.probes_lock:
+                                height = await probe(j, f, path)
                             if choice.get("res", height) != height:
                                 raise ValueError
                             value = request.headers.get("range")
@@ -311,6 +352,7 @@ class HyperStream:
                     finally:
                         if not handed_off:
                             j.readers -= 1
+                            self.engine.wake.set()
                 raise HTTPException(
                     503,
                     "Sem dados suficientes para reprodução",
@@ -413,6 +455,7 @@ class HyperStream:
         def release():
             self.active.pop(id(stats), None)
             j.readers -= 1
+            self.engine.wake.set()
             self.slots.release()
             self.record(uid, f["name"], j, stats["bytes"], stats["failed"])
 

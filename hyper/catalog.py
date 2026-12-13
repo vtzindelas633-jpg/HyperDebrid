@@ -211,15 +211,15 @@ class Catalog:
             query = (
                 'SELECT DISTINCT ?name WHERE { ?film wdt:P345 "'
                 + base
-                + '" . { ?film wdt:P1476 ?name } UNION { ?film rdfs:label|skos:altLabel ?name . FILTER(LANG(?name) IN ("pt-br","pt","en")) } } LIMIT 12'
+                + '" . { ?film wdt:P1476 ?name } UNION { VALUES ?property { rdfs:label skos:altLabel } ?film ?property ?name . FILTER(LANG(?name) IN ("pt-br","pt","en")) } } LIMIT 12'
             )
             try:
-                async with asyncio.timeout(2.5):
+                async with asyncio.timeout(4):
                     data = await self.read(
                         "https://query.wikidata.org/sparql",
                         {"query": query, "format": "json"},
                         {
-                            "User-Agent": "HyperDebrid/2.0 (https://github.com/vtzindelas633-jpg/HyperDebrid)"
+                            "User-Agent": "HyperDebrid/2.1 (https://github.com/vtzindelas633-jpg/HyperDebrid)"
                         },
                     )
                     bindings = data["results"]["bindings"]
@@ -239,7 +239,7 @@ class Catalog:
         )
         names = list(dict.fromkeys(n for group, _ in results for n in group))[:8]
         year = next((y for _, y in results if y.isdigit()), "")
-        if names:
+        if names and "Títulos alternativos" not in errors:
             self.s.sql(
                 "INSERT OR REPLACE INTO hyper_titles VALUES(?,?,?)",
                 (base, int(time.time()), json.dumps([names, year])),

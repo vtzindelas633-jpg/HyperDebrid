@@ -16,11 +16,17 @@ mkdir -p data/torrents
 if [ ! -f data/android.env ]; then
     grep -E '^(SCRAPE_|JACKETT_|PROWLARR_)' .env.example >data/android.env
 fi
-if [[ -s data/host.pid ]] && kill -0 "$(cat data/host.pid)" 2>/dev/null; then
-    echo 'HyperCloud já iniciado'
-    exit 1
+# Serialize stale PID cleanup and creation, including simultaneous starts.
+exec 9>data/host.lock
+flock -n 9 || exit 1
+if [[ -f data/host.pid ]]; then
+    old=$(cat data/host.pid)
+    if [[ $old =~ ^[0-9]+$ ]] && kill -0 "$old" 2>/dev/null; then exit 1; fi
+    rm -f data/host.pid
 fi
-echo $$ >data/host.pid
+(set -C; echo $$ >data/host.pid) || exit 1
+trap 'rm -f data/host.pid' EXIT
+exec 9>&-
 rm -f data/stop data/ready data/recovery.json
 source scripts/host.sh
 prepare_host

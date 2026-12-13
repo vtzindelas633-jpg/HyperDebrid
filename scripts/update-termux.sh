@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 cd "$(git rev-parse --show-toplevel)"
-tag=v2.0.0
+tag=v2.1.0
 previous=$(git rev-parse HEAD)
 [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo 'Guarde as alterações locais antes de atualizar.'; exit 1; }
 if [[ ${1:-update} == rollback ]]; then

@@ -56,7 +56,7 @@ jobs:
             -v "$PWD:/srv" g0ldyy/comet@sha256:3dcb2b1802bcc45ea9c1f1206088985baa88a8321ab3cb3408976356bfa8bbb3 /srv/scripts/android-guest.sh
           address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' guest)
           for attempt in $(seq 1 90); do
-            if docker exec guest test -f /srv/data/ready && curl -fs --max-time 2 "http://$address:3000/health" && docker exec guest /app/.venv/bin/python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18080/health',timeout=2)"; then
+            if docker exec guest test -s /srv/data/ready && curl -fs --max-time 2 "http://$address:3000/health" && docker exec guest /app/.venv/bin/python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18080/health',timeout=2)"; then
               docker exec guest /opt/hd/bin/python -c "import platform,libtorrent; assert platform.machine()=='aarch64'"
               docker exec guest /opt/hd/bin/python -c '
           import json, os, time
@@ -123,7 +123,7 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           for tag in "$GITHUB_REF_NAME" latest; do
-            docker tag hyperdebrid:2.0.0 "$image:$tag"
+            docker tag hyperdebrid:2.1.0 "$image:$tag"
             docker push "$image:$tag"
           done
   release:

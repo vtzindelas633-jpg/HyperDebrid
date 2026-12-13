@@ -7,6 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import libtorrent as lt
 from fastapi.testclient import TestClient
 
 from hyper.api import create
@@ -28,7 +29,21 @@ def verify(root):
         COMET_URLS="",
         ARCHIVE_ITEMS=DEFAULT_ARCHIVE,
     )
-    app = create()
+
+    def isolated():
+        return lt.session(
+            dict(
+                listen_interfaces="127.0.0.1:0",
+                enable_dht=False,
+                enable_lsd=False,
+                enable_upnp=False,
+                enable_natpmp=False,
+                enable_outgoing_tcp=False,
+                enable_outgoing_utp=False,
+            )
+        )
+
+    app = create(isolated if mid == "tt1727587" else None)
     with TestClient(app) as client:
         admin = {"Authorization": "Bearer " + (root / "ADMIN_KEY").read_text()}
         key = client.post(
@@ -76,17 +91,40 @@ def verify(root):
         print(
             mid, dimensions[mid], "24 quadros Full HD decodificados e seeks verificados"
         )
-        if mid == "tt1254207" and os.getenv("FULL_MOVIE") == "1":
-            digest = hashlib.sha1(usedforsecurity=False)
-            for pos in range(0, size, 4194304):
-                part = client.get(
-                    url,
-                    headers={"Range": f"bytes={pos}-{min(size, pos + 4194304) - 1}"},
-                )
-                assert part.status_code == 206
-                digest.update(part.content)
-            print("SHA-1", digest.hexdigest())
-            assert digest.hexdigest() == "98156e3c26459d43779d4f030921ff5e81f876c8"
+        if mid == "tt1727587":
+            assert status["jobs"][0]["diagnostics"]["web_bytes"] > 0
+            assert status["jobs"][0]["peers"] == 0
+        if mid in ("tt1254207", "tt1727587") and os.getenv("FULL_MOVIE") == "1":
+            entire = client.get(url)
+            assert entire.status_code == 200 and len(entire.content) == size
+            digest = hashlib.sha1(entire.content, usedforsecurity=False).hexdigest()
+            print("SHA-1", digest)
+            assert digest in (
+                {"98156e3c26459d43779d4f030921ff5e81f876c8"}
+                if mid == "tt1254207"
+                else {
+                    "84709384d6019f43b4bfe95983272cbab294b64d",
+                    "77854c921b8bc452c602296db3a29ba986c7c7ca",
+                }
+            )
+            video.write_bytes(entire.content)
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-xerror",
+                    "-threads",
+                    "2",
+                    "-i",
+                    video,
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                check=True,
+            )
+            print(mid, size, "bytes decodificados")
         time.sleep(10)
         print(client.get("/admin/status", headers=admin).json()["network"])
 

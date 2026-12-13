@@ -14,6 +14,7 @@ jobs:
         movie: [tt1254207, tt1727587, tt2285752, tt0807840]
     env:
       MOVIE_ID: ${{ matrix.movie }}
+      FULL_MOVIE: "1"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -292,7 +292,7 @@ def create(session_factory=None):
         return dict(
             id="org.hyperdebrid.personal",
             name="HyperDebrid",
-            version="2.0.0",
+            version="2.1.0",
             description="Filmes e séries de fontes autorizadas • 1080p",
             resources=["stream"],
             types=["movie", "series"],

@@ -95,19 +95,32 @@ def publish(root, info):
             if k in ("HyperDebrid", "Comet")
         )
     ):
-        if not ready.exists():
-            ready.touch()
+        marker = root / "ready.tmp"
+        marker.write_text(str(int(time.time())) + "\n")
+        marker.replace(ready)
     else:
         ready.unlink(missing_ok=True)
 
 
-async def healthy(client, url, host=None):
+async def healthy(client, url, host=None, service=None):
     try:
         opts = {"sni_hostname": host} if host else {}
         async with asyncio.timeout(5):
             async with client.stream(
                 "GET", url, extensions=opts, headers={"Host": host} if host else {}
             ) as response:
+                if service in ("HyperDebrid", "Comet") and url.endswith("/health"):
+                    if response.status_code != 200:
+                        return False
+                    body = bytearray()
+                    async for part in response.aiter_bytes(4096):
+                        body.extend(part)
+                        if len(body) > 16384:
+                            return False
+                    report = json.loads(body)
+                    if service == "HyperDebrid":
+                        report = report.get("data", {})
+                    return report.get("status") == "ok"
                 return response.status_code in (
                     200,
                     204,
@@ -119,7 +132,7 @@ async def healthy(client, url, host=None):
                     401,
                     403,
                 )
-    except (httpx.HTTPError, TimeoutError, ValueError, OSError):
+    except (httpx.HTTPError, TimeoutError, ValueError, OSError, AttributeError):
         return False
 
 
@@ -183,7 +196,7 @@ async def monitor(
                     stderr=asyncio.subprocess.DEVNULL,
                 )
             while True:
-                ok = await healthy(client, url, host)
+                ok = await healthy(client, url, host, name)
                 if ok and recovered:
                     data["recoveries"] += 1
                     recovered = False

@@ -9,7 +9,7 @@ import re
 import socket
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import httpx
 import libtorrent as lt
@@ -84,9 +84,14 @@ class PublicTransport(httpx.AsyncHTTPTransport):
                     max_connections=3, max_keepalive_connections=1, keepalive_expiry=25
                 )
             )
-        if host in self.hosts:
-            return await self.hosts[host].handle_async_request(request)
-        return await super().handle_async_request(request)
+        transport = self.hosts.get(host, super())
+        try:
+            return await transport.handle_async_request(request)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if len(ips) < 2:
+                raise
+            request.url = request.url.copy_with(host=str(ips[1]))
+            return await transport.handle_async_request(request)
 
 
 @dataclass
@@ -209,7 +214,7 @@ class Sources:
                     "GET", url, headers=headers, follow_redirects=False
                 ) as r:
                     if r.is_redirect:
-                        url = r.headers["location"]
+                        url = urljoin(url, r.headers["location"])
                         continue
                     r.raise_for_status()
                     if start is not None:
@@ -281,9 +286,9 @@ class Sources:
                         data = await self.get(f"{item}/{item}_archive.torrent")
                     key, entry = metainfo(data, item)
                     self.entries[key] = entry
-                    self.loaded.add(item)
                     try:
                         await self.dimensions_for(key, entry)
+                        self.loaded.add(item)
                     except (
                         OSError,
                         ValueError,

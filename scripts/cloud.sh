@@ -6,6 +6,14 @@ mkdir -p data
 running() {
     [[ -s data/host.pid ]] && kill -0 "$(cat data/host.pid)" 2>/dev/null
 }
+ready_cloud() {
+    local stamp now
+    [[ -s data/recovery.json && -s data/ready ]] || return 1
+    read -r stamp <data/ready || return 1
+    [[ $stamp =~ ^[0-9]{1,12}$ ]] || return 1
+    now=$(date +%s)
+    (( now >= stamp && now - stamp < 45 ))
+}
 stop_cloud() {
     if running; then
         touch data/stop
@@ -18,13 +26,17 @@ stop_cloud() {
     fi
 }
 start_cloud() {
-    if running; then echo 'HyperCloud já iniciado'; return 0; fi
-    rm -f data/recovery.json
-    nohup bash scripts/termux.sh </dev/null >data/host.log 2>&1 &
-    local pid=$!
+    local pid
+    if running; then
+        pid=$(cat data/host.pid)
+    else
+        rm -f data/recovery.json data/ready
+        nohup bash scripts/termux.sh </dev/null >data/host.log 2>&1 &
+        pid=$!
+    fi
     for ((i=0;i<150;i++)); do
         kill -0 "$pid" 2>/dev/null || break
-        if [[ -s data/ready ]] && [[ -s data/recovery.json ]]; then
+        if ready_cloud; then
             echo 'HyperCloud online'
             return 0
         fi

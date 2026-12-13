@@ -153,7 +153,7 @@ server.serve_forever()
                             ):
                                 break
                     publish(tmp_path, info)
-                    assert (tmp_path / "ready").exists()
+                    assert int((tmp_path / "ready").read_text()) > 0
                     if step == 0:
                         first = int(path.read_text())
                         os.kill(first, 15)

@@ -88,7 +88,7 @@ def test_local_metadata(tmp_path, monkeypatch):
             headers={"Authorization": "Bearer " + token},
         )
         job = app.state.engine.jobs[key]
-        wait_for(lambda: job.files)
+        wait_for(lambda: job.files and job.state == "downloading")
         assert (
             job.peers == 0 and not job.handle.url_seeds() and not job.handle.trackers()
         )

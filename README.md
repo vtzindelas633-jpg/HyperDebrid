@@ -1,4 +1,4 @@
-# HyperCloud + HyperDebrid v1.1.1
+# HyperCloud + HyperDebrid v1.2.0
 
 **Maximum Speed. Maximum Stability.**
 
@@ -6,15 +6,66 @@ Servidor pessoal de BitTorrent e reprodução direta para o Stremio. Usa Comet p
 
 Use somente arquivos que você possa baixar e redistribuir. O cliente BitTorrent também envia peças aos peers e expõe o IP público da VPS. Confirme as regras da hospedagem e os direitos de cada obra. O software não verifica licenças de conteúdo.
 
-## Atualizar do Galaxy A32 sem reinstalar
+## Atualizar da v1.1.1 no Termux ARM64
 
-Pare a sessão do servidor com Ctrl+C. No Termux, execute a linha abaixo dentro da instalação existente. Ela também funciona para quem clonou a tag v1.1.0 em modo detached HEAD.
+Pare a sessão antiga do HyperCloud com **Ctrl+C**. Aguarde o servidor encerrar. Pause rotinas antigas de atualização do IP e não execute dois renovadores simultaneamente. No Termux, use uma linha na instalação existente.
 
 ```sh
-cd ~/HyperDebrid && git fetch origin tag v1.1.1 && git merge --ff-only v1.1.1 && bash scripts/termux.sh
+cd ~/HyperDebrid && git fetch origin tag v1.2.0 && bash -c "$(git show v1.2.0:scripts/update-termux.sh)"
 ```
 
-O instalador reutiliza a distribuição hypercloud, o ambiente Python e o FFmpeg. A lista de dependências não mudou. O comando preserva `data/android.env`, o banco, as chaves, o cache e a configuração do Comet. Se o Git apontar conflito local, não apague seus arquivos. A partir desta versão, `bash scripts/update-termux.sh` verifica a revisão v1.1.1 e inicia o servidor. Em Linux, atualize o clone e execute `docker compose up -d --build`, mantendo os volumes.
+O Git baixa a tag antes de trocar os arquivos. O atualizador recusa alterações locais em arquivos rastreados, salva a revisão e cria um backup privado em `backups/`. Só então muda o código e inicia o supervisor em segundo plano. Funciona também em um clone da tag antiga com HEAD destacado. A distribuição hypercloud, o ambiente Python e o FFmpeg são reutilizados. A lista de dependências é a mesma. A URL pública, o manifesto, as chaves do add-on e a base SQLite permanecem válidos.
+
+O backup exige espaço para o banco e as configurações. Inclui o código em formato Git bundle, `data.tar` com SQLite, chaves e certificados em data, o .env existente, ~/.acme.sh, ~/.config/Jackett e dados do Comet em /app/data da distribuição hypercloud. Arquivos externos em outros caminhos ou distribuições continuam no lugar e não entram na cópia. Os vídeos em data/files são reaproveitados sem duplicação. Exclusões posteriores de cache não são reversíveis pelo backup. Guarde o diretório de backup como segredo, de preferência também em mídia privada criptografada.
+
+Sem confirmação de saúde do HyperDebrid e do Comet local em até 150 s, o script solicita a parada e volta ao código anterior se a parada for confirmada. Isso evita executar dois servidores no mesmo banco. Em caso de falha de parada, confira a sessão e data/host.log. O rollback preserva as chaves e os dados correntes. A v1.1.1 volta ao funcionamento em primeiro plano. Para recuperar um arquivo corrompido, pare os serviços, extraia data.tar em uma pasta privada separada e restaure apenas o arquivo necessário. Para SQLite, mantenha juntos banco, WAL e SHM da mesma cópia. O backup não restaura a zona DNS.
+
+| Ação no diretório ~/HyperDebrid | Comando |
+|---|---|
+| Iniciar | `bash scripts/cloud.sh start` |
+| Parar | `bash scripts/cloud.sh stop` |
+| Reiniciar | `bash scripts/cloud.sh restart` |
+| Consultar saúde | `bash scripts/cloud.sh status` |
+| Aplicar a versão fixada neste atualizador | `bash scripts/cloud.sh update` |
+| Restaurar a revisão anterior | `bash scripts/cloud.sh rollback` |
+
+O modo clássico `bash scripts/termux.sh` continua disponível. Em Linux, faça o backup com o serviço parado, atualize o clone e execute `docker compose up -d --build` sem excluir volumes. No Docker, a recuperação é feita pelas políticas do Compose. O supervisor de processos, o DuckDNS e o acme.sh abaixo são específicos do Termux.
+
+### HyperRecovery e HyperRAM
+
+O supervisor verifica os processos gerenciados, aplica espera crescente após falhas e tenta recuperar serviços sem resposta após quatro verificações consecutivas. O controle de instância e a verificação da porta evitam iniciar uma segunda cópia. Um serviço que já estava rodando fora do supervisor continua sob controle do proprietário original. O Comet integrado continua no loopback. Instâncias em COMET_URLS são apenas monitoradas.
+
+Para o Jackett, preserve SCRAPE_JACKETT, JACKETT_URL e JACKETT_API_KEY. Mantenha a interface administrativa restrita ao loopback. Com a busca ativa e endereço 127.0.0.1 ou localhost, o supervisor pode iniciar o Jackett por uma das opções abaixo.
+
+- Defina `JACKETT_EXEC=/opt/Jackett/jackett` em data/android.env se esse executável já estiver na distribuição hypercloud.
+- No lado do Termux, são reconhecidos `~/.local/bin/hyper-jackett` e `~/Jackett/jackett`, nessa ordem. Para uma instalação em outra distribuição, crie o primeiro arquivo como script executável que use `exec` com o comando atual em primeiro plano e repasse os argumentos. Também é possível exportar HYPER_JACKETT com o caminho do executável antes do início. Mantenha o mesmo usuário e diretório de configuração. Encerre a sessão antiga ao transferir o controle. O Jackett precisa aceitar --NoRestart e --NoUpdates.
+- Sem executável conhecido ou em uma máquina externa, a saúde HTTP aparece no painel, mas a inicialização e a recuperação continuam externas.
+
+O perfil móvel restringe threads e arenas de memória, usa uma vaga de download e reduz dinamicamente o limite de conexões em repouso, sob pressão de memória, CPU alta ou temperatura de CPU/SoC a partir de 75 °C. Aplica ajustes de GC ao Jackett que ele inicia. A disponibilidade de métricas depende do Android. O wake lock dura a sessão. O Android pode encerrar toda a árvore de processos, caso em que será necessário iniciar novamente. Não há garantia de menor temperatura ou de funcionamento permanente.
+
+### HyperDNS e HTTPS na rede doméstica
+
+Preserve PUBLIC_URL, TLS_CERT e TLS_KEY de data/android.env. Para uma URL https://NOME.duckdns.org:3000, o endereço da rota privada tem precedência sobre LAN_IP por padrão. A mudança religa o HyperDebrid ao endereço novo e mantém o domínio. Use AUTO_LAN=false para fixar LAN_IP ou HYPERDNS=false para manter um atualizador externo. Não encaminhe a porta 3000 no roteador. O acesso administrativo Android recusa origens fora do IPv4 privado ou loopback.
+
+- A atualização envia explicitamente apenas IPv4 das faixas privadas RFC 1918. O IP público nunca é solicitado como alternativa. Uma VPN ou rede móvel também pode fornecer IP privado. Recomenda-se delimitar a rede com `HOME_CIDR=192.168.1.0/24`, adaptado ao roteador. A seleção pela rota não comprova o SSID. Alguns roteadores bloqueiam respostas DNS com IP privado. Confira o DNS local e o tempo de propagação.
+- O instalador procura o token DuckDNS já salvo em ~/.acme.sh/account.conf. Se ausente, o responsável pode gravar o token existente em `data/DUCKDNS_TOKEN` com permissão 600. Use `(umask 077; read -rs -p 'Token DuckDNS ' token; printf '%s' "$token" >data/DUCKDNS_TOKEN; chmod 600 data/DUCKDNS_TOKEN)` e reinicie. Não inclua o token na linha de comando, em capturas ou no Git. O monitor registra somente a confirmação da API, sem afirmar que o DNS da TV já atualizou.
+- A renovação requer acme.sh já instalado no Termux, OpenSSL com -checkhost, configuração salva de DNS-01 dns_duckdns para o domínio exato, credenciais válidas e caminhos dos dois arquivos sob /srv/data/. A integração suporta o diretório padrão RSA ou ECC e respeita o agendamento salvo. Ao restarem menos de 30 dias, verifica a renovação a cada 12 h enquanto ativo. Os arquivos novos precisam ter domínio, validade e chave compatíveis. A mudança do par reinicia o servidor de mídia e pode exigir retomada por Range. Hooks de deploy preexistentes do acme.sh continuam sendo executados. Certificados externos ou curingas podem exigir a rotina de renovação existente.
+
+### HyperBoost e HyperBuffer
+
+A fila acorda ao receber trabalho. O ranking favorece cache completo, disponibilidade medida, PT-BR e H.264. Resultados anteriores podem ser usados por mais 30 s enquanto a busca é atualizada. O transporte HTTPS separa pools por hostname com IP validado. O motor prioriza de 1 a 12 MiB à frente conforme a taxa do BitTorrent e do Archive, variação de velocidade e demanda HTTP. Novas tentativas de leitura usam peças verificadas. Não há transcodificação. No painel, a velocidade é a de entrega HTTP, o buffer corresponde aos bytes contíguos disponíveis no servidor (amostra de até 16 MiB durante download) e o início mede o primeiro bloco solicitado a partir do byte zero. Esses dados não medem o buffer ou o primeiro quadro exibido pela TV.
+
+### Medições e validação da v1.2.0
+
+Três execuções por versão no mesmo ambiente Linux, com libtorrent, SQLite, FFprobe e o MP4 autorizado de Big Buck Bunny no disco. A primeira requisição inclui busca local, rechecagem do torrent, análise do arquivo e leitura de 64 KiB. Cada rodada também mede 80 buscas e 80 seeks conferidos byte a byte no cliente ASGI local. A tabela mostra medianas entre as rodadas. Para reproduzir, use o mesmo tests/benchmark.py com PYTHONPATH apontando para cada revisão e passe o caminho do MP4 com 1080p no nome.
+
+| Etapa | v1.1.1 | v1.2.0 |
+|---|---:|---:|
+| Primeira resposta | 1.978,49 ms | 768,80 ms |
+| Busca em cache | 6,80 ms | 4,73 ms |
+| Seek em cache | 9,22 ms | 5,68 ms |
+
+Essas medições não incluem Wi-Fi, busca remota, TLS nem a TV. O teste externo de transferência completa usou o proxy do laboratório, confirmou SHA-1 e decodificou 14.315 quadros. O [teste direto no GitHub Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions/runs/49128261443) verificou o Archive, o HTTP 206 e a decodificação. Em laboratório, o acme.sh renovou por DNS-01 contra Pebble com servidor TXT local substituindo o provedor. A alteração de IPv4 foi exercitada com entradas controladas e transporte de teste. Não houve alteração do DuckDNS público, emissão pela Let's Encrypt de produção ou teste físico no Android e na TV.
 
 No Stremio reabra **Big Buck Bunny (2008)**, IMDb `tt1254207`. Selecione **Internet Archive • Sob demanda** ou a cópia em cache. A URL antiga de um resultado do Comet pode continuar apontando para outro hash. Não é preciso trocar a chave do add-on se o endereço do servidor permanece igual.
 
@@ -46,7 +97,7 @@ Use o Termux de 64 bits atualizado pelo F-Droid ou pelo repositório oficial. O 
 pkg update
 pkg install git -y
 cd "$HOME"
-git clone --branch v1.1.1 https://github.com/vtzindelas633-jpg/HyperDebrid.git
+git clone --branch v1.2.0 https://github.com/vtzindelas633-jpg/HyperDebrid.git
 cd HyperDebrid
 bash scripts/termux.sh
 ```
@@ -56,7 +107,7 @@ O instalador usa o proot-distro com suporte a imagens OCI e referências por dig
 1. Deixe a sessão aberta. Quando o endereço aparecer, abra outra sessão do Termux e execute `cd ~/HyperDebrid && cat data/ADMIN_KEY`. Guarde a chave em segredo.
 2. Abra o endereço exibido no navegador e entre no Control Center. Em **Chaves de API**, escolha o perfil Smart TV. Instale o manifesto individual no Stremio.
 3. Para habilitar buscas, edite `~/HyperDebrid/data/android.env` com os parâmetros de Jackett ou Prowlarr listados abaixo. Use um parâmetro por linha, sem aspas externas, preservando as aspas do JSON. Se já tiver um Comet confiável na rede, use `COMET_URLS=http://IP:PORTA` para dispensar o processo local. Pressione Ctrl+C na primeira sessão e rode o comando de início novamente.
-4. O endereço vem da rota IPv4 privada. Se houver VPN, múltiplas interfaces ou troca de rede, informe `LAN_IP` no mesmo arquivo, reinicie e reinstale o manifesto caso o endereço tenha mudado. Reserve o IP no roteador. Se configurar HTTPS direto, informe `TLS_CERT=/srv/data/fullchain.pem`, `TLS_KEY=/srv/data/privkey.pem` e `PUBLIC_URL=https://nome-do-certificado:3000`. Use um certificado confiável no dispositivo e DNS que resolva para o celular.
+4. O endereço vem da rota IPv4 privada. Se houver VPN, múltiplas interfaces ou troca de rede e quiser fixar o endereço, informe `AUTO_LAN=false` e `LAN_IP` no mesmo arquivo, reinicie e reinstale o manifesto caso o endereço tenha mudado. Reserve o IP no roteador. Se configurar HTTPS direto, informe `TLS_CERT=/srv/data/fullchain.pem`, `TLS_KEY=/srv/data/privkey.pem` e `PUBLIC_URL=https://nome-do-certificado:3000`. Use um certificado confiável no dispositivo e DNS que resolva para o celular.
 
 O perfil Android usa uma vaga de download, duas respostas de vídeo simultâneas, até 48 conexões, 12 torrents e cota inicial de 6 GiB. O Comet escuta no loopback do celular na porta 18080. O supervisor tenta reiniciar processos que encerrarem enquanto a sessão estiver viva. O controle **Desligar servidor** pausa o libtorrent e bloqueia busca, reprodução e API de mídia, preservando o painel, o Comet e o manifesto. A escolha persiste. Para encerrar tudo no celular, pressione Ctrl+C. No Linux, execute `docker compose stop`.
 
@@ -238,7 +289,7 @@ COMET_DIR="$DEPS/comet" .venv/bin/python -m pytest -q
 
 Sem COMET_DIR, o teste externo é pulado. O teste cria um ID IMDb sintético e metadados locais. Duas rotas de protocolo em um servidor HTTP de teste anunciam o mesmo arquivo pelos formatos de Jackett e Prowlarr. O Comet original faz a busca e a deduplicação. O teste consome o manifesto e os streams, transfere bytes e usa o cliente de debrid original do Comet e o SDK Python do StremThru. Os testes não acessam catálogos privados e não são copiados para a imagem. A validação de dispositivos físicos, certificados de produção, indexadores de terceiros e desempenho sustentado depende da instalação.
 
-O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v1.1.1` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
+O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v1.2.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
 
 ## Projetos e licenças
 

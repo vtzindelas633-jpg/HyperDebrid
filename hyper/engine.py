@@ -13,6 +13,7 @@ from pathlib import Path
 import libtorrent as lt
 from fastapi import HTTPException
 
+from .cloud import capacity, resources
 from .state import GiB
 
 HASH = re.compile("[a-fA-F0-9]{40}")
@@ -121,6 +122,10 @@ class Engine:
         self.session = session or public_session()
         self.jobs = {}
         self.limit = int(os.getenv("MAX_DOWNLOADS", "3"))
+        self.enabled = True
+        self.slots = self.limit
+        self.sampled = 0
+        self.cpu = self.ram = None
         self.reserve = int(os.getenv("RESERVE_MB", "1024")) * 1024**2
         self.storage = state.root / "files"
         self.storage.mkdir(exist_ok=True)
@@ -191,6 +196,11 @@ class Engine:
         self.s.sql("DELETE FROM owners WHERE hash=?", (key,))
         del self.jobs[key]
 
+    def quota(self):
+        used = sum(j.done for j in self.jobs.values())
+        free = max(0, shutil.disk_usage(self.storage).free - self.reserve)
+        return min(self.s.options["quota"] * GiB, used + int(free * 0.90))
+
     def admit(self, j):
         ti = j.handle.torrent_file()
         fs = ti.layout()
@@ -224,7 +234,7 @@ class Engine:
         if not files:
             return j.fail("Metadados sem arquivos")
         size = ti.total_size()
-        quota = self.s.options["quota"] * GiB
+        quota = self.quota()
         for old in sorted(list(self.jobs.values()), key=lambda x: x.last):
             if size + sum(x.size for x in self.jobs.values()) <= quota or size > quota:
                 break
@@ -249,7 +259,13 @@ class Engine:
 
     def tick(self):
         now = time.monotonic()
-        slots = self.limit
+        if not self.enabled:
+            return
+        if now - self.sampled >= 5:
+            self.cpu, self.ram, available = resources()
+            self.slots = capacity(self.limit, available, self.cpu)
+            self.sampled = now
+        slots = self.slots
         for j in list(self.jobs.values()):
             if j.key not in self.jobs:
                 continue
@@ -329,7 +345,7 @@ class Engine:
             if j.readers:
                 continue
             if time.time() - j.last > 86400 * self.s.options["days"] or (
-                used > self.s.options["quota"] * GiB and j.state == "cached"
+                used > self.quota() and j.state == "cached"
             ):
                 used -= j.size
                 self.remove(j.key)
@@ -349,4 +365,4 @@ class Engine:
                     cleanup = time.monotonic() + 10
             except Exception as e:
                 self.s.event("Erro no motor • " + type(e).__name__)
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.2 if self.enabled and self.jobs else 0.75)

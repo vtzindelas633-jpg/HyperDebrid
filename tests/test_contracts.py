@@ -16,7 +16,8 @@ from hyper.api import create
 def test_upstream(tmp_path, monkeypatch):
     root = Path(os.environ["COMET_DIR"]).resolve()
     exe = root / ".venv/bin/python"
-    base = "http://127.0.0.1:18328"
+    host = os.getenv("TEST_LAN_IP", "127.0.0.1")
+    base = f"http://{host}:18328"
     comet = "http://127.0.0.1:18329"
     mid = "tt9999999"
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "hyper"))
@@ -25,7 +26,7 @@ def test_upstream(tmp_path, monkeypatch):
     monkeypatch.setenv("COMET_URLS", comet)
     app = create(local)
     server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=18328, access_log=False)
+        uvicorn.Config(app, host=host, port=18328, access_log=False)
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()

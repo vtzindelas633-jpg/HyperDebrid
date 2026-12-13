@@ -219,7 +219,7 @@ async def _connect(engine, key, port):
         engine.jobs[key].handle.connect_peer(("127.0.0.1", port))
 
 
-@pytest.mark.parametrize(("height", "status"), [(2160, 206), (720, 503)])
+@pytest.mark.parametrize(("height", "status"), [(1080, 206), (2160, 503), (720, 503)])
 def test_mkv(tmp_path, monkeypatch, height, status):
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("RESERVE_MB", "1")
@@ -227,7 +227,7 @@ def test_mkv(tmp_path, monkeypatch, height, status):
     path = tmp_path / (
         "Teste.S02E03.2160p.mkv" if height == 2160 else "Teste.S02E03.1080p.mkv"
     )
-    width = 3840 if height == 2160 else 1280
+    width = height * 16 // 9
     subprocess.run(
         [
             "ffmpeg",
@@ -264,7 +264,7 @@ def test_mkv(tmp_path, monkeypatch, height, status):
         link = client.portal.call(
             engine.s.ticket,
             uid,
-            [dict(hash=key, episode=[2, 3], res=2160 if height == 2160 else 1080)],
+            [dict(hash=key, episode=[2, 3], res=1080)],
         )
         task = client.portal.start_task_soon(
             _connect, engine, key, server.listen_port()

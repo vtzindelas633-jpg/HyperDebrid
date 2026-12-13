@@ -115,7 +115,8 @@ async def probe(job, file, path):
     videos = json.loads(stdout).get("streams", [])
     if (
         not videos
-        or videos[0].get("height") not in (1080, 2160)
+        or videos[0].get("height") != 1080
+        or videos[0].get("width") != 1920
         or videos[0].get("codec_name") not in ("h264", "hevc", "av1")
     ):
         raise ValueError
@@ -231,12 +232,21 @@ class HyperStream:
 
         async def chunks():
             pos = a
+            recent = 0
+            jitter = 0
+            last_rate = j.speed
             try:
                 with path.open("rb") as source:
                     source.seek(a)
                     while pos <= b:
                         count = min(256 * 1024, b - pos + 1)
-                        ahead = max(2 * MB, min(16 * MB, int(stats["speed"] * 4)))
+                        jitter = 0.85 * jitter + 0.15 * abs(j.speed - last_rate)
+                        last_rate = j.speed
+                        horizon = 3 + min(5, 5 * jitter / max(1, j.speed))
+                        ahead = max(
+                            MB, min(8 * MB, int(max(recent, j.speed) * horizon))
+                        )
+                        before = time.monotonic()
                         async with asyncio.timeout(
                             float(os.getenv("READ_TIMEOUT", "60"))
                         ):
@@ -250,6 +260,9 @@ class HyperStream:
                             stats["bytes"] / max(0.25, time.monotonic() - start)
                         )
                         yield data
+                        recent = 0.8 * recent + 0.2 * count / max(
+                            0.02, time.monotonic() - before
+                        )
             except (TimeoutError, ValueError, OSError, RuntimeError):
                 stats["failed"] = True
                 self.s.event("Transferência interrompida, retome com Range")

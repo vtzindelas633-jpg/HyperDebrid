@@ -21,11 +21,12 @@ def labels(title):
         p
         for p, pattern in [
             (1080, "1080p|full hd|1920x1080"),
-            (2160, "2160p|4k|3840x2160"),
         ]
         if has(pattern)
     ]
-    if len(resolutions) != 1 or has("720p|480p|1080i|4320p|8k"):
+    if len(resolutions) != 1 or has(
+        "720p|480p|1080i|4320p|8k|2160p?|4k|uhd|3840x2160|4096x2160"
+    ):
         return None
     brazil = has(
         r"pt ?br|por ?br|pt brazil|portugu[eê]s (?:brasileiro|brasil)|brazilian portuguese"
@@ -112,18 +113,16 @@ def score(row, profile, job, history):
     # Throughput relative to size, using a seed-count heuristic only without measurements.
     supply = job.speed / 1024**2 if job and job.speed else math.log2(1 + seeds)
     reliability = history.get(row["hash"], 0.5)
-    compatible = profile == "universal" or (
-        "H.264" in row["tags"] and row["res"] == 1080
-    )
+    compatible = "H.264" in row["tags"] and row["res"] == 1080
     return (
         (1000 if cached else 0)
         + (80 if seeds or (job and job.peers) else 0)
         + min(60, 10 * supply / max(1, size / 4))
         + reliability * 60
         + (65 if "PT-BR" in row["language"] else 0)
-        + (55 if compatible else 0)
-        + (12 if row["res"] == 2160 else 0)
-        - min(30, size / 3)
+        + ((65 if profile == "h264" else 40) if compatible else 0)
+        + (6 if "HEVC" in row["tags"] else 0)
+        - (min(40, size * 3) if size else 14)
         - (150 if job and job.state == "failed" else 0)
     )
 
@@ -137,7 +136,7 @@ class Search:
             follow_redirects=False,
             limits=httpx.Limits(max_connections=12, max_keepalive_connections=8),
         )
-        self.limit = asyncio.Semaphore(12)
+        self.limit = asyncio.Semaphore(6)
         self.cache = OrderedDict()
         self.pending = {}
         self.status = {}
@@ -199,8 +198,8 @@ class Search:
                 ):
                     unique[row["hash"]] = row
         ttl = self.s.options["ttl"] if unique else 10
-        self.cache[mid] = (time.monotonic() + ttl, list(unique.values()))
-        if len(self.cache) > 256:
+        self.cache[mid] = (time.monotonic() + ttl, list(unique.values())[:150])
+        if len(self.cache) > 64:
             self.cache.popitem(last=False)
 
     async def streams(self, kind, mid, user):

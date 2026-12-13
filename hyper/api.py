@@ -11,7 +11,6 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Literal
 
-import psutil
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
@@ -21,6 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
+from .cloud import HyperCloud
 from .engine import Engine, infohash
 from .search import Search
 from .state import State, digest
@@ -106,12 +106,13 @@ class Guard:
 def create(session_factory=None):
     @asynccontextmanager
     async def lifespan(app):
-        nonlocal s, e, search, stream
+        nonlocal s, e, search, stream, cloud
         s = State()
         e = Engine(s, session_factory() if session_factory else None)
         app.state.engine = e
         search = Search(s, e)
         stream = HyperStream(s, e)
+        cloud = HyperCloud(s, e, search)
         runner = asyncio.create_task(e.run())
         s.event("HyperDebrid iniciado")
         try:
@@ -127,7 +128,7 @@ def create(session_factory=None):
             e.session = None
             s.db.close()
 
-    s = e = search = stream = None
+    s = e = search = stream = cloud = None
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(Guard)
     app.add_middleware(
@@ -152,7 +153,12 @@ def create(session_factory=None):
         ) or request.headers.get("authorization", "")
         return header[7:] if header.startswith("Bearer ") else ""
 
+    def online():
+        if not cloud.enabled:
+            raise HTTPException(503, "HyperDebrid desligado no HyperCloud")
+
     async def user(request: Request):
+        online()
         if (
             request.headers.get("x-stremthru-store-name", "hyperdebrid").lower()
             != "hyperdebrid"
@@ -257,6 +263,7 @@ def create(session_factory=None):
 
     @app.api_route("/play/{tid}/{sig}", methods=["GET", "HEAD"])
     async def play(tid: str, sig: str, request: Request):
+        online()
         return await stream.play(request, tid, sig)
 
     @app.get("/manifest.json")
@@ -267,8 +274,8 @@ def create(session_factory=None):
         return dict(
             id="org.hyperdebrid.personal",
             name="HyperDebrid",
-            version="1.0.0",
-            description="Filmes e séries de fontes autorizadas • 1080p e 4K",
+            version="1.1.0",
+            description="Filmes e séries de fontes autorizadas • 1080p",
             resources=["stream"],
             types=["movie", "series"],
             idPrefixes=["tt"],
@@ -278,6 +285,7 @@ def create(session_factory=None):
 
     @app.get("/addon/{key}/stream/{kind}/{mid}.json")
     async def results(key: str, kind: str, mid: str):
+        online()
         u = s.user(key)
         if not (
             (kind == "movie" and re.fullmatch(r"tt[0-9]{7,10}", mid))
@@ -289,12 +297,29 @@ def create(session_factory=None):
             return dict(streams=[])
         return await search.streams(kind, mid, u)
 
+    @app.post("/admin/power/{mode}", dependencies=[Depends(admin)])
+    async def power(mode: Literal["on", "off"]):
+        if mode == "off" and any(j.readers for j in e.jobs.values()):
+            raise HTTPException(409, "Encerre as reproduções antes de desligar")
+        cloud.power(mode == "on")
+        return {"enabled": cloud.enabled}
+
+    @app.delete("/admin/cache", dependencies=[Depends(admin)])
+    async def purge():
+        keys = [j.key for j in e.jobs.values() if j.state == "cached" and not j.readers]
+        for k in keys:
+            e.remove(k)
+        search.cache.clear()
+        s.event(f"Cache limpo • {len(keys)} torrents removidos")
+        return {"removed": len(keys)}
+
     @app.get("/admin/status", dependencies=[Depends(admin)])
     async def status():
         jobs = [j.public() for j in e.jobs.values()]
         return dict(
-            cpu=psutil.cpu_percent(),
-            ram=psutil.virtual_memory().percent,
+            cpu=e.cpu,
+            cloud=await cloud.status(),
+            ram=e.ram,
             free=shutil.disk_usage(s.root).free,
             jobs=jobs,
             streams=list(stream.active.values()),

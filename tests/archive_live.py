@@ -1,4 +1,4 @@
-"""Live integration transfer using only the Blender Foundation's CC BY film."""
+"""Live integration transfer using only the Blender Foundation's CC BY films."""
 
 import hashlib
 import os
@@ -13,11 +13,20 @@ from hyper.api import create
 
 
 def verify(root):
+    from hyper.sources import DEFAULT_ARCHIVE
+
+    mid = os.getenv("MOVIE_ID", "tt1254207")
+    dimensions = {
+        "tt1254207": "1920x1080",
+        "tt1727587": "1920x818",
+        "tt2285752": "1920x800",
+        "tt0807840": "1920x1080",
+    }
     os.environ.update(
         DATA_DIR=str(root),
         PUBLIC_URL="http://testserver",
         COMET_URLS="",
-        ARCHIVE_ITEMS="tt1254207=big_buck_bunny_1080p_stereo",
+        ARCHIVE_ITEMS=DEFAULT_ARCHIVE,
     )
     app = create()
     with TestClient(app) as client:
@@ -25,7 +34,7 @@ def verify(root):
         key = client.post(
             "/admin/keys", json={"name": "Archive"}, headers=admin
         ).json()["key"]
-        rows = client.get(f"/addon/{key}/stream/movie/tt1254207.json").json()["streams"]
+        rows = client.get(f"/addon/{key}/stream/movie/{mid}.json").json()["streams"]
         assert rows, "Metadados do Archive indisponíveis"
         url = rows[0]["url"]
         video = root / "first.mp4"
@@ -61,11 +70,13 @@ def verify(root):
                 "-",
             ]
         )
-        assert b"1920x1080" in frames and frames.count(b"\n0,") == 24
+        assert dimensions[mid].encode() in frames and frames.count(b"\n0,") == 24
         again = client.get(url, headers={"Range": "bytes=0-65535"})
         assert again.status_code == 206 and again.content == result.content[:65536]
-        print("24 quadros 1080p decodificados e seeks verificados")
-        if os.getenv("FULL_MOVIE") == "1":
+        print(
+            mid, dimensions[mid], "24 quadros 1080p decodificados e seeks verificados"
+        )
+        if mid == "tt1254207" and os.getenv("FULL_MOVIE") == "1":
             digest = hashlib.sha1(usedforsecurity=False)
             for pos in range(0, size, 4194304):
                 part = client.get(

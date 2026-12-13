@@ -1,4 +1,4 @@
-name: Big Buck Bunny 1080p
+name: Blender Open Movies 1080p
 on:
   workflow_dispatch:
   push:
@@ -8,6 +8,12 @@ permissions:
   contents: read
 jobs:
   playback:
+    strategy:
+      fail-fast: false
+      matrix:
+        movie: [tt1254207, tt1727587, tt2285752, tt0807840]
+    env:
+      MOVIE_ID: ${{ matrix.movie }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

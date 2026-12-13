@@ -1,4 +1,4 @@
-# HyperDebrid v2.1.0 — Ultimate Stability
+# HyperDebrid v2.2.0 — Ultra Speed
 
 **Maximum Speed. Maximum Stability. Maximum Availability.**
 
@@ -6,19 +6,34 @@ Servidor pessoal de BitTorrent e reprodução direta para o Stremio. Usa Comet p
 
 Use somente arquivos que você possa baixar e redistribuir. O cliente BitTorrent também envia peças aos peers e expõe o IP público da VPS. Confirme as regras da hospedagem e os direitos de cada obra. O software não verifica licenças de conteúdo.
 
+## O que mudou na v2.2.0
+
+- O libtorrent escuta no IPv4 da rota UDP, porta 6882. Sem IPv4 local detectado, usa loopback até a rota voltar. O supervisor do Android recria o processo gerenciado quando muda o IP. A sessão Linux reconfigura os sockets, preservando os handles. Com zero nós DHT há até três tentativas de recuperação com espera crescente. Um IP novo ou nós ativos reiniciam o contador. Após seis falhas rápidas de um serviço gerenciado, o supervisor faz uma pausa de cinco minutos.
+- A busca favorece o cache concluído, seguido por HTTPS com peças verificadas recentemente, transferências observadas, metadados e fontes desconhecidas. Dentro de cada grupo entram idioma, codec, tamanho, peers, velocidade, histórico e tempo até o primeiro envio. Seeders anunciados não comprovam que a fonte está online.
+- Ao abrir um título, o motor ocioso pode consultar metadados de um magnet em modo sem download de vídeo por até seis segundos, no máximo uma vez a cada 20 segundos. Isso pode anunciar o IP ao swarm antes do clique. A busca compartilha consultas simultâneas pelo mesmo identificador.
+- Ao reproduzir, até duas alternativas compatíveis são preparadas em paralelo. A segunda começa após 350 ms se necessário. Havendo uma terceira candidata, a primeira tem até nove segundos para abrir espaço para ela. O perfil Android mantém um download de vídeo por vez. A primeira resposta válida trava a escolha do arquivo para HEAD, GET e buscas por posição com o mesmo link.
+- O FFprobe processa um cabeçalho por vez. As dimensões e o codec validados ficam no SQLite por hash e índice. Cada peça HTTPS é verificada antes de entrar no libtorrent, mesmo quando o intervalo cruza arquivos. O buffer inicial varia de 256 KiB a 1 MiB, sujeito ao tamanho das peças e ao cabeçalho. Um salto pode cancelar uma leitura HTTPS distante quando existe apenas um leitor.
+- Não houve transcodificação adicional. As limitações de codec, rede e execução em segundo plano continuam valendo. A proteção SSRF, o domínio HTTPS, a assinatura dos links e as chaves existentes foram mantidos.
+
+### Decisão sobre o Silo
+
+Não foi possível identificar o repositório ou a revisão do Silo usado no MyDebrid. O [homônimo Silo Server](https://github.com/Silo-Server/silo-server) é um servidor de mídia em Go com licença AGPL. Seu [código de reprodução direta](https://github.com/Silo-Server/silo-server/blob/4ff6fdc2884ea6161170d5d64da7494a9062767b/internal/playback/directplay.go) usa `http.ServeContent` para fornecer intervalos de arquivos. A documentação e as dependências consultadas não comprovam equivalência com o motor BitTorrent solicitado nem execução em PRoot. Sem identificação e ganhos medidos nas mesmas condições, o HyperDebrid mantém apenas o libtorrent. Não foi realizado comparativo Silo × libtorrent.
+
 ## Diagnóstico de reprodução
 
-A v2.1.0 prioriza leitores, reaproveita vagas de tarefas antigas sem dados e libera a preparação quando o cliente desconecta. O motor solicita novamente metadados corrompidos e aguarda a gravação das peças antes do FFprobe. O supervisor publica um horário em `data/ready` após verificar as respostas de saúde. Um marcador vazio ou antigo não comprova que os serviços estão ativos.
+Desde a v2.1.0, o servidor prioriza leitores, reaproveita vagas de tarefas antigas sem dados e libera a preparação quando o cliente desconecta. O motor solicita novamente metadados corrompidos e aguarda a gravação das peças antes do FFprobe. O supervisor publica um horário em `data/ready` após verificar as respostas de saúde. Um marcador vazio ou antigo não comprova que os serviços estão ativos.
 
 **Sob demanda** indica descoberta. Metadados e contagens de seeders não garantem transferência. **Transferindo** exige tráfego observado. **Cache disponível** indica conclusão pelo libtorrent. A interface omite fontes em falha recente. O Archive depende de HTTPS público, intervalos corretos e peças íntegras. Um tracker pode estar inacessível mesmo com o vídeo disponível via HTTPS. Sem dados verificados, espaço suficiente ou formato compatível, o servidor ainda pode devolver 503. Veja a fase da falha nos diagnósticos e confira a reserva de armazenamento. Testes Linux e ARM64 não substituem testes físicos no Galaxy A32 e na TV.
 
-## Atualizar da v2.0.0 no Termux ARM64
+## Atualizar da v2.1.0 no Termux ARM64
 
 O atualizador solicita a parada do supervisor e aguarda a confirmação. Execute na instalação existente.
 
 ```sh
-cd ~/HyperDebrid && git fetch origin tag v2.1.0 && bash -c "$(git show v2.1.0:scripts/update-termux.sh)"
+cd ~/HyperDebrid && git fetch origin tag v2.2.0 && bash -c "$(git show v2.2.0:scripts/update-termux.sh)"
 ```
+
+No commit oficial v2.1.0, o atualizador aceita o ajuste local não preparado para commit em `hyper/engine.py` que troca a interface de escuta para IPv4 via UDP ou `lan_address` na porta 6882. Guarda a cópia e o diff em `backups/`, volta à árvore original durante a troca e repõe a cópia local no rollback. O teste usou uma alteração equivalente em clone descartável Linux com um lançador de teste no lugar do Termux. A edição exata do celular não estava disponível. Se houver outras alterações rastreadas ou o padrão não for reconhecido, a atualização para antes de desligar o serviço.
 
 O Git baixa a tag antes de trocar os arquivos. O atualizador recusa alterações locais em arquivos rastreados, salva a revisão e cria um backup privado em `backups/`. Só então muda o código e inicia o supervisor em segundo plano. Funciona também em um clone da tag antiga com HEAD destacado. A distribuição hypercloud, o ambiente Python e o FFmpeg são reutilizados. A lista de dependências é a mesma. A URL pública, o manifesto, as chaves do add-on e a base SQLite permanecem válidos.
 
@@ -102,6 +117,34 @@ Preserve PUBLIC_URL, TLS_CERT e TLS_KEY de data/android.env. Para uma URL https:
 
 A fila acorda ao receber trabalho. O ranking favorece cache completo, disponibilidade medida, PT-BR e H.264. Resultados anteriores podem ser usados por mais 30 s enquanto a busca é atualizada. O transporte HTTPS separa pools por hostname com IP validado. O motor prioriza de 1 a 12 MiB à frente conforme a taxa do BitTorrent e do Archive, variação de velocidade e demanda HTTP. Novas tentativas de leitura usam peças verificadas. Não há transcodificação. No painel, a velocidade é a de entrega HTTP, o buffer corresponde aos bytes contíguos disponíveis no servidor (amostra de até 16 MiB durante download) e o início mede o primeiro bloco solicitado a partir do byte zero. Esses dados não medem o buffer ou o primeiro quadro exibido pela TV.
 
+### Medições locais da v2.2.0
+
+Medianas de três execuções alternadas por cenário, revisão `2dade66` contra `0d015f7`, Linux, mesmo trecho autorizado de Big Buck Bunny (4.319.669 bytes), um seeder em loopback e uma vaga de download. A revisão posterior alterou a nova tentativa de leitura de cabeçalhos incompletos. Cada execução conferiu o SHA-256 do arquivo recebido e os bytes do Range no cache. Não houve falhas nas 12 transferências. TTFB é o intervalo da requisição até o primeiro corpo ASGI. A medição de metadados inclui a fila e usa amostragem de 150 ms. A vazão inclui a espera inicial. CPU representa segundos do processo e RSS inclui o seeder e o cliente de teste.
+
+| Cenário | Versão | Metadados | TTFB | MiB/s | CPU (s) | Pico RSS (KiB) | TTFB no cache |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Fonte saudável | 2.1.0 | 0,606 s | 0,968 s | 4,13 | 0,209 | 87.832 | 4,0 ms |
+| Fonte saudável | 2.2.0 | 0,605 s | 0,782 s | 4,51 | 0,387 | 85.948 | 15,2 ms |
+| Primeira fonte sem peers | 2.1.0 | 10,488 s | 10,918 s | 0,38 | 0,491 | 87.912 | 5,5 ms |
+| Primeira fonte sem peers | 2.2.0 | 0,604 s | 0,795 s | 3,05 | 0,245 | 85.784 | 14,9 ms |
+
+O maior ganho ocorreu na troca de fonte. A preparação concorrente tem custo. Na fonte saudável, o tempo de CPU aumentou e o acesso ao cache ficou alguns milissegundos mais lento. A amostra é pequena e não mede consumo de bateria. Para reproduzir, use o mesmo MP4 1080p autorizado em `PYTHONPATH=. python tests/speed_live.py /caminho/video.mp4` e repita com o argumento adicional `miss`. Para testar a referência, substitua o caminho em PYTHONPATH por uma árvore da v2.1.0 e mantenha o mesmo script.
+
+### Reprodução via HTTP e fontes externas
+
+[Comparativo das duas versões](https://github.com/vtzindelas633-jpg/HyperDebrid/actions/runs/49171161836) na revisão `e2bcfd5`. Uma execução de cada versão por filme no mesmo runner Linux, v2.1.0 primeiro, com diretórios vazios separados. O teste inclui o processo FFmpeg e a requisição HTTP a um servidor Uvicorn em loopback. A busca do add-on é medida separadamente. O primeiro quadro é a conclusão da decodificação de um quadro em memória. CPU e RSS são do processo Python com libtorrent até esse momento. A ordem pode favorecer a segunda execução por caches externos. Redes, peers e a carga do Archive variam.
+
+| Filme | Busca 2.2 (s) | TTFB 2.1 → 2.2 (s) | Primeiro quadro 2.1 → 2.2 (s) | CPU 2.1 → 2.2 (s) | RSS 2.1 → 2.2 (KiB) |
+|---|---:|---:|---:|---:|---:|
+| Big Buck Bunny | 0,335 | 1,908 → 1,026 | 1,936 → 1,055 | 0,083 → 0,090 | 103.060 → 100.604 |
+| Sintel | 0,311 | 0,841 → 0,357 | 0,867 → 0,385 | 0,069 → 0,054 | 105.212 → 99.764 |
+| Tears of Steel | 0,571 | 1,122 → 0,450 | 1,155 → 0,480 | 0,090 → 0,039 | 103.692 → 97.708 |
+| Elephants Dream | 0,722 | 5,391 → 4,402 | 8,056 → 7,111 | 0,875 → 0,916 | 109.364 → 102.360 |
+
+Os quatro filmes passaram pelos testes de Range, avanço, retorno e 24 quadros. A v2.2.0 também transferiu Big Buck Bunny (322.866.076 bytes) e Sintel (184.792.866 bytes) integralmente, com SHA-1 e decodificação completa. A vazão dessas leituras após os testes de seek foi de 31,81 e 8,44 MiB/s respectivamente, incluindo peças já armazenadas. Somente Sintel teve os peers desabilitados. Nos outros três testes a DHT registrou 57, 77 e 103 nós na porta 6882. Elephants Dream excedeu cinco segundos e apresentou erro 5xx em uma revisão intermediária. O resultado final não estabelece uma taxa de travamentos em sessões reais. O laboratório não mediu Wi-Fi do usuário, bateria, PRoot ou tela da TV.
+
+A [validação do motor](https://github.com/vtzindelas633-jpg/HyperDebrid/actions/runs/49171161748) incluiu 61 testes, recuperação em Linux ARM64, segurança e Docker. O cenário local com dois clipes e cinco episódios controlados verificou sete arquivos e a reabertura sem seeder.
+
 ### Histórico de medições da v1.2.0
 
 Três execuções por versão no mesmo ambiente Linux, com libtorrent, SQLite, FFprobe e o MP4 autorizado de Big Buck Bunny no disco. A primeira requisição inclui busca local, rechecagem do torrent, análise do arquivo e leitura de 64 KiB. Cada rodada também mede 80 buscas e 80 seeks conferidos byte a byte no cliente ASGI local. A tabela mostra medianas entre as rodadas. Para reproduzir, use o mesmo tests/benchmark.py com PYTHONPATH apontando para cada revisão e passe o caminho do MP4 com 1080p no nome.
@@ -128,7 +171,7 @@ No Stremio reabra **Big Buck Bunny (2008)**, IMDb `tt1254207`. Selecione **Inter
 
 Em **Diagnósticos**, confira a porta de escuta, a tabela de nós DHT, os anúncios, os erros de tracker, os peers reportados e os conectados. Um tracker HTTP acessível pode devolver zero peers. A DHT precisa de UDP e DNS e pode demorar a formar a tabela. Uma porta local aberta não comprova acesso externo. Compare os resultados após alguns minutos em outra rede Wi-Fi autorizada. O estado do web seed e os bytes verificados ajudam a distinguir indisponibilidade da rede BitTorrent de falha HTTPS.
 
-Os tempos são independentes para metadados e buffer. Aumentá-los não cria disponibilidade. Sem peers, cache ou web seed autorizado com dados íntegros, a fonte não pode reproduzir. Tente outra publicação. A edição do Archive é priorizada na lista para evitar que dezenas de candidatos sem metadados a ocultem.
+A preparação inteira compartilha um prazo global. Aumentá-los não cria disponibilidade. Sem peers, cache ou web seed autorizado com dados íntegros, a fonte não pode reproduzir. Tente outra publicação. A edição do Archive é priorizada na lista para evitar que dezenas de candidatos sem metadados a ocultem.
 
 Para repetir a prova externa, rode `PYTHONPATH=. .venv/bin/python tests/archive_live.py` com as dependências de desenvolvimento e FFmpeg. O teste consulta o Archive, decodifica quadros e confere seeks. Use `FULL_MOVIE=1` para verificar também o SHA-1 dos 322.866.076 bytes da edição .ia.mp4. O digest de referência vale para essa edição específica. As provas externas dependem da rede e são separadas da suíte local.
 
@@ -144,7 +187,7 @@ Use o Termux de 64 bits atualizado pelo F-Droid ou pelo repositório oficial. O 
 pkg update
 pkg install git -y
 cd "$HOME"
-git clone --branch v2.1.0 https://github.com/vtzindelas633-jpg/HyperDebrid.git
+git clone --branch v2.2.0 https://github.com/vtzindelas633-jpg/HyperDebrid.git
 cd HyperDebrid
 bash scripts/termux.sh
 ```
@@ -215,7 +258,7 @@ O painel permite habilitar e desabilitar instâncias por posição, definir time
 
 ## HTTPS e Stremio
 
-1. Aponte um domínio para a VPS. Libere TCP 80 e 443 para o Caddy e mantenha a porta 3000 privada. Para aceitar peers, libere TCP e UDP 6881 e permita tráfego de saída DHT. A rede deve aceitar BitTorrent.
+1. Aponte um domínio para a VPS. Libere TCP 80 e 443 para o Caddy e mantenha a porta 3000 privada. Para aceitar peers, libere TCP e UDP 6882 e permita tráfego de saída DHT. A rede deve aceitar BitTorrent.
 2. Defina `PUBLIC_URL=https://seu.dominio` e `COMPOSE_PROFILES=https` em `.env`. Use uma origem, sem subdiretório ou barra final. Execute `docker compose up -d --build`. O Caddy solicitará um certificado público e encaminhará Range sem comprimir o vídeo. Verifique `curl -fsS https://seu.dominio/health`.
 3. Entre no painel pelo domínio. Em **Chaves de API**, crie uma chave por pessoa ou dispositivo. Há um perfil que favorece H.264 em 1080p. Salve o segredo exibido uma vez e clique em **Abrir Stremio** ou cole a URL do manifesto na busca de add-ons do aplicativo.
 4. Para reinstalar com uma chave existente, abra `/configure` na origem pública. Em TVs, instale por celular ou computador com a mesma conta e sincronize os complementos. O comportamento depende do cliente e da plataforma. `localhost` em uma TV aponta para a própria TV.
@@ -255,13 +298,14 @@ O adaptador cobre o subconjunto **Store v0 por magnet** usado pelo cliente Pytho
 | Variável | Padrão | Efeito |
 | --- | --- | --- |
 | PUBLIC_URL | http://localhost:3000 | Origem pública dos links |
-| LOCAL_PORT, BT_PORT | 3000, 6881 | Porta HTTP local e publicação TCP/UDP de peers |
+| LOCAL_PORT, BT_PORT | 3000, 6882 | Porta HTTP local e publicação TCP/UDP de peers |
 | COMET_URLS | http://comet:8000 | Instâncias confiáveis de busca |
 | ADMIN_KEY, SIGNING_KEY | Geradas no volume | Sobrescritas opcionais com pelo menos 32 caracteres aleatórios |
 | MAX_DOWNLOADS, MAX_STREAMS | 3, 8 | Vagas de download e respostas simultâneas de vídeo |
 | MAX_JOBS, CONNECTIONS | 128, 160 | Torrents retidos e limite de conexões libtorrent |
 | CACHE_GB, RESERVE_MB | 100, 1024 | Cota inicial em GiB e reserva em MiB |
 | UPLOAD_KB | 1024 | Limite de upload em KiB/s. Zero libera a taxa |
+| PREPARE_TIMEOUT | 30 | Teto em segundos para toda a preparação, incluindo a fila, os metadados e as alternativas |
 | METADATA_TIMEOUT, START_TIMEOUT, READ_TIMEOUT | 60, 75, 60 | Espera de metadados, buffer inicial e leitura em segundos |
 | STALL_SECONDS | 90 | Inatividade para recolocar downloads de fundo na fila |
 | LINK_TTL | 21600 | Vida útil em segundos das URLs assinadas |
@@ -336,7 +380,7 @@ COMET_DIR="$DEPS/comet" .venv/bin/python -m pytest -q
 
 Sem COMET_DIR, o teste externo é pulado. O teste cria um ID IMDb sintético e metadados locais. Duas rotas de protocolo em um servidor HTTP de teste anunciam o mesmo arquivo pelos formatos de Jackett e Prowlarr. O Comet original faz a busca e a deduplicação. O teste consome o manifesto e os streams, transfere bytes e usa o cliente de debrid original do Comet e o SDK Python do StremThru. Os testes não acessam catálogos privados e não são copiados para a imagem. A validação de dispositivos físicos, certificados de produção, indexadores de terceiros e desempenho sustentado depende da instalação.
 
-O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v2.1.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
+O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v2.2.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
 
 ## Projetos e licenças
 

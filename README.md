@@ -1,4 +1,4 @@
-# HyperCloud + HyperDebrid v1.1.0
+# HyperCloud + HyperDebrid v1.1.1
 
 **Maximum Speed. Maximum Stability.**
 
@@ -6,9 +6,37 @@ Servidor pessoal de BitTorrent e reprodução direta para o Stremio. Usa Comet p
 
 Use somente arquivos que você possa baixar e redistribuir. O cliente BitTorrent também envia peças aos peers e expõe o IP público da VPS. Confirme as regras da hospedagem e os direitos de cada obra. O software não verifica licenças de conteúdo.
 
+## Atualizar do Galaxy A32 sem reinstalar
+
+Pare a sessão do servidor com Ctrl+C. No Termux, execute a linha abaixo dentro da instalação existente. Ela também funciona para quem clonou a tag v1.1.0 em modo detached HEAD.
+
+```sh
+cd ~/HyperDebrid && git fetch origin tag v1.1.1 && git merge --ff-only v1.1.1 && bash scripts/termux.sh
+```
+
+O instalador reutiliza a distribuição hypercloud, o ambiente Python e o FFmpeg. A lista de dependências não mudou. O comando preserva `data/android.env`, o banco, as chaves, o cache e a configuração do Comet. Se o Git apontar conflito local, não apague seus arquivos. A partir desta versão, `bash scripts/update-termux.sh` verifica a revisão v1.1.1 e inicia o servidor. Em Linux, atualize o clone e execute `docker compose up -d --build`, mantendo os volumes.
+
+No Stremio reabra **Big Buck Bunny (2008)**, IMDb `tt1254207`. Selecione **Internet Archive • Sob demanda** ou a cópia em cache. A URL antiga de um resultado do Comet pode continuar apontando para outro hash. Não é preciso trocar a chave do add-on se o endereço do servidor permanece igual.
+
+### Metadados e fontes autorizadas
+
+- Para usar um arquivo local, salve o .torrent autorizado em `~/HyperDebrid/data/torrents/` no Termux ou em `/data/torrents/` dentro do volume do Docker. Reinicie o serviço. Um arquivo como `tt1234567.edicao.torrent` também aparece na busca do respectivo IMDb quando há um vídeo com nome e resolução compatíveis. Em séries use o prefixo completo, por exemplo `tt1234567:1:2.torrent`. Com qualquer nome, o motor pode reutilizar os metadados para o mesmo BTIH de um resultado do Comet. Limites de 128 arquivos, 4 MiB por arquivo e 32 MiB de metadados locais. Os arquivos locais sozinhos não fornecem os bytes do vídeo.
+- O item padrão é [Big Buck Bunny 1080p](https://archive.org/details/big_buck_bunny_1080p_stereo), © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). O torrent contém mais de uma cópia, cerca de 646 MB no total. Garanta espaço para o pacote e a reserva de disco. O player pode começar enquanto o download continua.
+- Defina `ARCHIVE_ITEMS=tt1254207=big_buck_bunny_1080p_stereo` em `data/android.env` ou `.env` para escolher o mapeamento. Para mais itens, separe os pares IMDb=identificador por espaços. No Compose coloque o valor inteiro entre aspas quando incluir espaços. Um valor vazio desativa o catálogo Archive. Use somente itens autorizados e disponíveis publicamente. A fonte precisa ter o arquivo oficial `<identificador>_archive.torrent` e arquivos com suporte a Range. O nome do diretório raiz precisa corresponder ao identificador. O leitor HTTPS atende peças de até 8 MiB e não reconstrói arquivos de preenchimento.
+- O motor aceita somente destinos HTTPS canônicos do Archive, valida o caminho a cada redirecionamento, exige IPv4 público e fixa o IP verificado na conexão TLS. Ele confere o Content-Range e o hash de cada peça, inclusive nas fronteiras entre arquivos. URLs de web seeds, peers e nós arbitrários de magnets e arquivos .torrent são descartados.
+- Trackers recebidos de fontes passam por uma lista de endpoints exatos em `hyper/sources.py`. Para acrescentar trackers confiáveis use `TRACKERS` com URLs separadas por espaços. A lista do operador é uma configuração privilegiada. O Android também lê TRACKERS, CONNECTIONS, UPLOAD_KB, METADATA_TIMEOUT, START_TIMEOUT, READ_TIMEOUT e STALL_SECONDS sem modificar o arquivo existente.
+
+### Se a busca funcionar mas o vídeo parar em Metadados
+
+Em **Diagnósticos**, confira a porta de escuta, a tabela de nós DHT, os anúncios, os erros de tracker, os peers reportados e os conectados. Um tracker HTTP acessível pode devolver zero peers. A DHT precisa de UDP e DNS e pode demorar a formar a tabela. Uma porta local aberta não comprova acesso externo. Compare os resultados após alguns minutos em outra rede Wi-Fi autorizada. O estado do web seed e os bytes verificados ajudam a distinguir indisponibilidade da rede BitTorrent de falha HTTPS.
+
+Os tempos são independentes para metadados e buffer. Aumentá-los não cria disponibilidade. Sem peers, cache ou web seed autorizado com dados íntegros, a fonte não pode reproduzir. Tente outra publicação. A edição do Archive é priorizada na lista para evitar que dezenas de candidatos sem metadados a ocultem.
+
+Para repetir a prova externa, rode `PYTHONPATH=. .venv/bin/python tests/archive_live.py` com as dependências de desenvolvimento e FFmpeg. O teste consulta o Archive, decodifica quadros e confere seeks. Use `FULL_MOVIE=1` para verificar também o SHA-1 dos 322.866.076 bytes da edição .ia.mp4. O digest de referência vale para essa edição específica. As provas externas dependem da rede e são separadas da suíte local.
+
 ## HyperCloud Control Center
 
-O HyperCloud executa o HyperDebrid e o Comet na rede doméstica. Você precisa de Wi-Fi, acesso à internet para buscar fontes e peers e permissão para redistribuir os vídeos. A instalação local não exige VPS, cartão ou assinatura. O servidor começa sem fontes. Configure os indexadores conforme a seção de busca.
+O HyperCloud executa o HyperDebrid e o Comet na rede doméstica. Você precisa de Wi-Fi, acesso à internet para buscar fontes e peers e permissão para redistribuir os vídeos. A instalação local não exige VPS, cartão ou assinatura. O servidor inclui a edição autorizada de Big Buck Bunny no Archive. Configure os indexadores conforme a seção de busca.
 
 ### Android 13 pelo Termux
 
@@ -18,7 +46,7 @@ Use o Termux de 64 bits atualizado pelo F-Droid ou pelo repositório oficial. O 
 pkg update
 pkg install git -y
 cd "$HOME"
-git clone --branch v1.1.0 https://github.com/vtzindelas633-jpg/HyperDebrid.git
+git clone --branch v1.1.1 https://github.com/vtzindelas633-jpg/HyperDebrid.git
 cd HyperDebrid
 bash scripts/termux.sh
 ```
@@ -62,7 +90,7 @@ docker compose exec hyperdebrid cat /data/ADMIN_KEY
 
 Também é possível usar `./scripts/install.sh` após o clone. O script cria o arquivo de ambiente quando necessário e aguarda os health checks. O Compose funciona sem arquivo de ambiente e inicia com os valores locais. A primeira execução gera a chave administrativa e a chave de assinatura em um volume protegido. Guarde o valor da chave administrativa em um gerenciador de segredos. Se você já definiu `ADMIN_KEY` no ambiente, use esse valor diretamente.
 
-Acesse [o painel local](http://localhost:3000). A porta HTTP é publicada apenas no loopback. Em uma VPS sem domínio, use um túnel SSH local para administração. O catálogo começa vazio. **A busca requer ao menos uma fonte autorizada configurada.** Nenhuma conta, chave ou lista de indexadores acompanha o projeto.
+Acesse [o painel local](http://localhost:3000). A porta HTTP é publicada apenas no loopback. Em uma VPS sem domínio, use um túnel SSH local para administração. **A busca pelo Comet requer ao menos uma fonte autorizada configurada.** Nenhuma conta, chave ou lista de indexadores acompanha o projeto.
 
 ## Buscas automáticas
 
@@ -104,7 +132,7 @@ O manifesto individual tem o caminho `/addon/{chave}/manifest.json`. Trate a URL
 - PT-BR, PT-PT e dual são inferidos de marcadores no nome. Uma publicação dual sem indicação brasileira permanece sem bandeira. O idioma das faixas, o HDR e os codecs informados antes da reprodução dependem da descrição da fonte.
 - A primeira tentativa espera metadados e peças de inicialização. Para MP4 com índice ao final, o motor prioriza também a cauda. O ffprobe valida vídeo H.264, HEVC ou AV1 com resolução real de 1920 × 1080. O filtro estrito exclui versões recortadas com outras alturas. Contêineres MKV e MP4 são enviados sem transcodificar, preservando HDR10, HDR10+, Dolby Vision e faixas AAC, AC3 e E-AC3. O aparelho, aplicativo, tela e receptor de áudio precisam suportar o formato.
 - O motor tenta até duas alternativas de mesma resolução, idioma e marcadores técnicos antes de responder. A primeira fonte selecionada fica associada ao link, inclusive em HEAD e seeks. O arquivo não muda no meio da sessão. Cada nova posição prioriza as peças e uma janela de leitura de 1 a 8 MiB conforme velocidade e variação da taxa de download. São enviados blocos de até 256 KiB após verificação das peças. Um timeout inicial resulta em 503. Uma interrupção após os cabeçalhos encerra a conexão e permite ao player retomar com Range.
-- O histórico registra transferências HTTP, inclusive intervalos, e não o tempo efetivamente assistido. As taxas BitTorrent são de payload. CPU e RAM refletem o sistema visível ao processo. O gráfico mantém os dois últimos minutos da sessão do navegador.
+- O histórico registra transferências HTTP, inclusive intervalos, e não o tempo efetivamente assistido. O gráfico soma payload BitTorrent e a taxa dos lotes HTTPS verificados. CPU e RAM refletem o sistema visível ao processo. O gráfico mantém os dois últimos minutos da sessão do navegador.
 
 ## API Store v0
 
@@ -136,7 +164,7 @@ O adaptador cobre o subconjunto **Store v0 por magnet** usado pelo cliente Pytho
 | MAX_JOBS, CONNECTIONS | 128, 160 | Torrents retidos e limite de conexões libtorrent |
 | CACHE_GB, RESERVE_MB | 100, 1024 | Cota inicial em GiB e reserva em MiB |
 | UPLOAD_KB | 1024 | Limite de upload em KiB/s. Zero libera a taxa |
-| START_TIMEOUT, READ_TIMEOUT | 25, 60 | Segundos por tentativa inicial e por espera de leitura |
+| METADATA_TIMEOUT, START_TIMEOUT, READ_TIMEOUT | 60, 75, 60 | Espera de metadados, buffer inicial e leitura em segundos |
 | STALL_SECONDS | 90 | Inatividade para recolocar downloads de fundo na fila |
 | LINK_TTL | 21600 | Vida útil em segundos das URLs assinadas |
 | TRACKERS | Vazio | Trackers confiáveis separados por espaços, além de DHT |
@@ -145,7 +173,7 @@ A configuração salva pelo painel prevalece sobre a cota inicial. Retenção pa
 
 O diretório de dados guarda as chaves, o SQLite, os metadados e os arquivos em subdiretórios por hash. Após reinicialização o libtorrent volta a verificar o conteúdo local. Isso pode atrasar a disponibilidade de arquivos grandes. Use um único processo Uvicorn por volume. Para mais usuários, dimensione rede, SSD e conexões e considere instâncias externas de Comet com PostgreSQL. O Compose prioriza uso pessoal e executa Comet com SQLite e um worker.
 
-São aceitos torrents públicos com BTIH v1, incluindo híbridos que forneçam v1. O motor baixa o torrent inteiro, priorizando o arquivo solicitado. Um pacote de temporada deve caber no disco. Arquivos não reproduzíveis do pacote também ocupam espaço. Não há suporte a torrents privados ou somente v2. Web seeds, peers e trackers informados pelo cliente não são reutilizados. O motor usa DHT IPv4 e trackers definidos pelo operador. Uma publicação exclusiva de um tracker ausente pode não iniciar. Seeders informados por indexadores podem estar desatualizados. Nenhuma disponibilidade ou velocidade mínima é garantida.
+São aceitos torrents públicos com BTIH v1, incluindo híbridos que forneçam v1. O motor baixa o torrent inteiro, priorizando o arquivo solicitado. Um pacote de temporada deve caber no disco. Arquivos não reproduzíveis do pacote também ocupam espaço. Não há suporte a torrents privados ou somente v2. O motor usa DHT IPv4, trackers aprovados e, para itens do Archive configurados, web seeds oficiais. Uma publicação exclusiva de um tracker ausente pode não iniciar. Seeders informados por indexadores podem estar desatualizados. Nenhuma disponibilidade ou velocidade mínima é garantida.
 
 ### Segurança
 
@@ -210,7 +238,7 @@ COMET_DIR="$DEPS/comet" .venv/bin/python -m pytest -q
 
 Sem COMET_DIR, o teste externo é pulado. O teste cria um ID IMDb sintético e metadados locais. Duas rotas de protocolo em um servidor HTTP de teste anunciam o mesmo arquivo pelos formatos de Jackett e Prowlarr. O Comet original faz a busca e a deduplicação. O teste consome o manifesto e os streams, transfere bytes e usa o cliente de debrid original do Comet e o SDK Python do StremThru. Os testes não acessam catálogos privados e não são copiados para a imagem. A validação de dispositivos físicos, certificados de produção, indexadores de terceiros e desempenho sustentado depende da instalação.
 
-O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v1.1.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
+O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v1.1.1` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
 
 ## Projetos e licenças
 

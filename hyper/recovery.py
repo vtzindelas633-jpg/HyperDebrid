@@ -180,6 +180,7 @@ async def monitor(
     delay = 2
     failures = 0
     recovered = False
+    consecutive = 0
     if bridge and not await listening(url):
         data["managed"] = True
         bridge.touch()
@@ -230,8 +231,14 @@ async def monitor(
                 await terminate(process)
         failures = 0
         data.update(status="Recuperando", rss=None, pid=None)
+        consecutive += 1
         if time.monotonic() - start > 120:
             delay = 2
+            consecutive = 0
+        elif consecutive >= 6:
+            data["status"] = "Pausa após falhas repetidas"
+            await asyncio.sleep(300)
+            consecutive = 0
         await asyncio.sleep(delay)
         recovered = True
         delay = min(60, delay * 2)

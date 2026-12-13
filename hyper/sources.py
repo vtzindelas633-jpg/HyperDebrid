@@ -150,6 +150,7 @@ class Sources:
             trust_env=False,
             timeout=20,
         )
+        self.redirects = {}
         self.entries = {}
         self.local = {}
         self.unmapped = []
@@ -201,6 +202,8 @@ class Sources:
         ):
             raise ValueError("Caminho inválido")
         url = "https://archive.org/download/" + quote(relative, safe="/")
+        if start is not None:
+            url = self.redirects.pop(relative, url)
         headers = {"Accept-Encoding": "identity"}
         size = 4 * MIB
         if start is not None:
@@ -234,6 +237,8 @@ class Sources:
                         data.extend(block)
                     if start is not None and len(data) != size:
                         raise ValueError("Resposta incompleta")
+                    if start is not None and len(self.redirects) < 32:
+                        self.redirects[relative] = url
                     return bytes(data)
         raise ValueError("Excesso de redirecionamentos")
 

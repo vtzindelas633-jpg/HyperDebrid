@@ -207,7 +207,12 @@ def test_fallback(tmp_path, monkeypatch):
             response.status_code == 206
             and response.content == video.read_bytes()[8192:8322]
         )
-        assert c.get("/admin/status", headers=admin).json()["history"][1]["failed"]
+        # Cancelling a losing probe is not a playback failure.
+        assert not any(
+            h["failed"] for h in c.get("/admin/status", headers=admin).json()["history"]
+        )
+        loser = engine.jobs["c" * 40]
+        assert not loser.readers and loser.handle.status().paused
         assert (
             c.get(urlsplit(link).path, headers={"Range": "bytes=0-7"}).content
             == video.read_bytes()[:8]

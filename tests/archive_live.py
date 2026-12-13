@@ -2,13 +2,19 @@
 
 import hashlib
 import os
+import resource
+import socket
 import subprocess
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import libtorrent as lt
+import uvicorn
 from fastapi.testclient import TestClient
+from speed_live import Timing
+from test_engine import wait_for
 
 from hyper.api import create
 
@@ -52,9 +58,61 @@ def verify(root):
         key = client.post(
             "/admin/keys", json={"name": "Archive"}, headers=admin
         ).json()["key"]
+        search = time.perf_counter()
         rows = client.get(f"/addon/{key}/stream/movie/{mid}.json").json()["streams"]
         assert rows, "Metadados do Archive indisponíveis"
         url = rows[0]["url"]
+        elapsed = time.perf_counter() - search
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            timer = Timing(app)
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    timer, lifespan="off", access_log=False, log_level="critical"
+                )
+            )
+            task = client.portal.start_task_soon(server.serve, [sock])
+            try:
+                wait_for(lambda: server.started, 5)
+                cpu = time.process_time()
+                start = time.perf_counter()
+                first = subprocess.check_output(
+                    [
+                        "ffmpeg",
+                        "-nostdin",
+                        "-loglevel",
+                        "error",
+                        "-threads",
+                        "2",
+                        "-i",
+                        f"http://127.0.0.1:{port}" + urlsplit(url).path,
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "framemd5",
+                        "-",
+                    ],
+                    timeout=100,
+                )
+                assert first.count(b"\n0,") == 1
+                print(
+                    "START",
+                    mid,
+                    "search",
+                    round(elapsed, 3),
+                    "TTFB",
+                    round(timer.first - start, 3),
+                    "frame",
+                    round(time.perf_counter() - start, 3),
+                    "CPU_s",
+                    round(time.process_time() - cpu, 3),
+                    "RSS_KiB",
+                    resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                )
+            finally:
+                server.should_exit = True
+                task.result(10)
         video = root / "first.mp4"
         result = client.get(url, headers={"Range": "bytes=0-4194303"})
         status = client.get("/admin/status", headers=admin).json()
@@ -98,7 +156,9 @@ def verify(root):
             assert status["jobs"][0]["diagnostics"]["web_bytes"] > 0
             assert status["jobs"][0]["peers"] == 0
         if mid in ("tt1254207", "tt1727587") and os.getenv("FULL_MOVIE") == "1":
+            start = time.perf_counter()
             entire = client.get(url)
+            print("MiB/s", round(size / 2**20 / (time.perf_counter() - start), 2))
             assert entire.status_code == 200 and len(entire.content) == size
             digest = hashlib.sha1(entire.content, usedforsecurity=False).hexdigest()
             print("SHA-1", digest)

@@ -8,6 +8,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && python -c 'import libtorrent'
 COPY --chown=hyper:hyper hyper ./hyper
 USER hyper
-EXPOSE 3000 6881/tcp 6881/udp
+EXPOSE 3000 6882/tcp 6882/udp
 HEALTHCHECK --interval=20s --timeout=5s --start-period=12s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health',timeout=3)"
 CMD ["uvicorn","hyper.api:app","--host","0.0.0.0","--port","3000","--no-access-log","--no-proxy-headers","--limit-concurrency","100","--h11-max-incomplete-event-size","65536"]

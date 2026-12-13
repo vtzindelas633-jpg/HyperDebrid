@@ -176,8 +176,25 @@ def cached_file(job, row):
     )
 
 
-def score(row, profile, job, history):
-    cached = cached_file(job, row)
+def tier(row, job):
+    if cached_file(job, row):
+        return 4
+    if (
+        job
+        and job.web_bytes
+        and job.web_last
+        and time.monotonic() - job.web_last < 90
+        and not job.diag.get("failures")
+    ):
+        return 3
+    if job and job.done and (job.speed or job.web_rate):
+        return 2
+    if row.get("metadata") or row.get("archive") or (job and job.files):
+        return 1
+    return 0
+
+
+def score(row, profile, job, history, latency=None):
     seeds = row["seeds"] or 0
     size = row["size"] / GiB
     # Throughput relative to size, using a seed-count heuristic only without measurements.
@@ -186,14 +203,10 @@ def score(row, profile, job, history):
     reliability = history.get(row["hash"], 0.5)
     compatible = "H.264" in row["tags"] and row["res"] == 1080
     return (
-        (2000 if cached else 0)
-        + (
-            420
-            if row.get("archive") and not (job and job.diag.get("failures", 0) >= 2)
-            else 0
-        )
-        + (300 if job and job.done and rate else 0)
-        + (80 if seeds or (job and job.peers) else 0)
+        1000 * tier(row, job)
+        + min(90, 12 * (job.peers if job else 0))
+        + (40 / (1 + latency / 1000) if latency is not None else 0)
+        + (12 if row.get("archive") else 0)
         + min(60, 10 * supply / max(1, size / 4))
         + reliability * 60
         + (95 if "PT-BR" in row["language"] else 0)
@@ -351,6 +364,7 @@ class Search:
                 key = row["hash"]
                 source = sources.entries.get(key)
                 row["archive"] = bool(source and source.item)
+                row["metadata"] = bool(source)
                 row["provider"] = provider
                 row["number"] = n
                 if source and episode and key not in resolved:
@@ -485,7 +499,9 @@ class Search:
                     if cached
                     else "Transferindo"
                     if j and (j.speed or j.web_rate)
-                    else "Sob demanda",
+                    else "Metadados • não verificada"
+                    if tier(row, j) == 1
+                    else "Não verificada",
                     metadata=bool(
                         (j and j.files) or row["hash"] in self.engine.sources.entries
                     ),
@@ -536,11 +552,31 @@ class Search:
             )
         )
         jobs = self.engine.jobs
+        latency = dict(self.s.sql("SELECT hash,ms FROM response_time"))
+        codecs = {
+            (key, idx): codec
+            for key, idx, codec in self.s.sql("SELECT hash,idx,codec FROM media_probe")
+        }
+        candidates = self.evaluate(mid)
+        for row in candidates:
+            codec = codecs.get((row["hash"], row.get("idx")))
+            if codec in ("h264", "hevc", "av1"):
+                row["tags"] = [
+                    {"h264": "H.264", "hevc": "HEVC", "av1": "AV1"}[codec]
+                ] + [tag for tag in row["tags"] if tag not in ("H.264", "HEVC", "AV1")]
         ranked = sorted(
-            self.evaluate(mid),
-            key=lambda row: score(row, user["profile"], jobs.get(row["hash"]), history),
+            candidates,
+            key=lambda row: score(
+                row,
+                user["profile"],
+                jobs.get(row["hash"]),
+                history,
+                latency.get(row["hash"]),
+            ),
             reverse=True,
         )[:24]
+        if ranked:
+            self.engine.warm(ranked[0], user["uid"])
         self.latest["shown"] = len(ranked)
         streams = []
         self.s.sql("BEGIN")
@@ -562,12 +598,14 @@ class Search:
                 status = (
                     "💾 Cache disponível"
                     if cached
+                    else "HTTPS verificado • sob demanda"
+                    if tier(row, j) == 3
                     else "Transferindo • sob demanda"
                     if j and (j.speed or j.web_rate)
                     else (
-                        "Internet Archive • Sob demanda"
+                        "Internet Archive • Sob demanda • não verificada"
                         if entry and entry.item
-                        else "🧲 Sob demanda"
+                        else "🧲 Sob demanda • não verificada"
                     )
                 )
                 if row["seeds"] is not None and not cached:

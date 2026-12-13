@@ -15,7 +15,7 @@ import httpx
 import libtorrent as lt
 from fastapi import HTTPException
 
-from .cloud import capacity, connection_budget, resources, temperature
+from .cloud import capacity, connection_budget, lan_address, resources, temperature
 from .matching import select
 from .sources import MIB, Sources, tracker_hints
 from .state import GiB
@@ -36,10 +36,14 @@ def infohash(value):
     raise HTTPException(400, "Informe um magnet BTIH válido")
 
 
+def interface():
+    return f"{lan_address() or '0.0.0.0'}:6882"
+
+
 def public_session():
     session = lt.session(
         dict(
-            listen_interfaces="0.0.0.0:6881",
+            listen_interfaces=interface(),
             enable_lsd=False,
             enable_upnp=False,
             enable_natpmp=False,
@@ -100,6 +104,10 @@ class Job:
     failures: dict = field(default_factory=dict)
     piece: int = 0
     readers: int = 0
+    playing: int = 0
+    scouting: bool = False
+    warm_until: float = 0
+    transient: bool = False
     attempts: int = 0
     retry: float = 0
     changed: float = field(default_factory=time.monotonic)
@@ -165,7 +173,20 @@ class Job:
 class Engine:
     def __init__(self, state, session=None):
         self.s = state
+        self.managed = session is None
         self.session = session or public_session()
+        self.binding = self.session.get_settings()["listen_interfaces"]
+        self.rebinds = 0
+        self.next_rebind = time.monotonic() + 90
+        self.scout_limit = 2
+        self.next_warm = 0
+        self.s.sql("CREATE TABLE IF NOT EXISTS speculative(hash TEXT PRIMARY KEY)")
+        self.s.sql(
+            "CREATE TABLE IF NOT EXISTS media_probe(hash TEXT,idx INTEGER,codec TEXT,height INTEGER,PRIMARY KEY(hash,idx))"
+        )
+        self.s.sql(
+            "CREATE TABLE IF NOT EXISTS response_time(hash TEXT PRIMARY KEY, ms REAL)"
+        )
         self.session.apply_settings(
             {"min_reconnect_time": 5, "close_redundant_connections": False}
         )
@@ -203,6 +224,12 @@ class Engine:
                 self.s.event("Registro ignorado • BTIH inválido")
                 continue
             self.restore(row)
+            if self.s.sql(
+                "SELECT 1 FROM speculative WHERE hash=?", (row["hash"],)
+            ).fetchone():
+                job = self.jobs[row["hash"]]
+                job.transient = True
+                self.abandon(job)
 
     def restore(self, row):
         key = row["hash"]
@@ -268,6 +295,37 @@ class Engine:
         if saved and saved[0] in sum(self.sources.archives.values(), []):
             self.jobs[key].archive = saved[0]
 
+    def warm(self, row, uid):
+        # At most one metadata-only announcement, never admit payload here.
+        now = time.monotonic()
+        if (
+            not self.enabled
+            or now < self.next_warm
+            or self.scout_limit < 2
+            or row.get("metadata")
+            or row["hash"] in self.jobs
+            or len(self.jobs) >= int(os.getenv("MAX_JOBS", "128"))
+            or any(
+                j.readers or j.warm_until or j.state in ("processing", "downloading")
+                for j in self.jobs.values()
+            )
+        ):
+            return
+        self.next_warm = now + 20
+        try:
+            j = self.add(row["hash"], uid, row.get("trackers"), row)
+            j.warm_until = now + 6
+            j.scouting = True
+            j.state = "processing"
+            j.handle.resume()
+        except (HTTPException, RuntimeError):
+            self.s.event("Pré-busca de metadados indisponível")
+
+    def commit_download(self, j):
+        if j.transient:
+            self.s.sql("DELETE FROM speculative WHERE hash=?", (j.key,))
+            j.transient = False
+
     def add(self, key, uid, trackers=None, choice=None):
         now = int(time.time())
         self.wake.set()
@@ -286,6 +344,7 @@ class Engine:
                         continue
                     if (
                         old.state != "failed"
+                        and not old.transient
                         and not old.attempts
                         and old.last > now - 90
                     ):
@@ -304,8 +363,14 @@ class Engine:
                     raise HTTPException(503, "Fila cheia", headers={"Retry-After": "3"})
             row = dict(hash=key, added=now, last=now, info=None)
             self.restore(row)
+            self.jobs[key].transient = bool(choice)
+            if choice:
+                self.s.sql("INSERT OR IGNORE INTO speculative VALUES(?)", (key,))
             self.s.sql("INSERT INTO jobs VALUES(:hash,:added,:last,:info)", row)
         job = self.jobs[key]
+        job.warm_until = 0
+        if not choice:
+            self.commit_download(job)
         if (
             choice
             and (choice.get("episode") or choice.get("idx") is not None)
@@ -362,6 +427,9 @@ class Engine:
         if job.web_task:
             job.web_task.cancel()
         self.s.sql("DELETE FROM archive_sources WHERE hash=?", (key,))
+        self.s.sql("DELETE FROM speculative WHERE hash=?", (key,))
+        self.s.sql("DELETE FROM response_time WHERE hash=?", (key,))
+        self.s.sql("DELETE FROM media_probe WHERE hash=?", (key,))
         self.s.sql("DELETE FROM selections WHERE hash=?", (key,))
         self.session.remove_torrent(
             job.handle, 0 if keep_files else lt.options_t.delete_files
@@ -553,7 +621,8 @@ class Engine:
             first = next((i for i, b in enumerate(bits) if not b), None)
             if first is None:
                 return
-        last = min(total - 1, first + max(1, 4 * MIB // j.piece) - 1)
+        batch = MIB if j.readers and not j.web_bytes and not j.done else 4 * MIB
+        last = min(total - 1, first + max(1, batch // j.piece) - 1)
         if j.diag.get("failures"):
             last = first
         j.web_task = asyncio.create_task(self.fetch_web(j, first, last))
@@ -641,6 +710,44 @@ class Engine:
         await asyncio.gather(*self.tasks, return_exceptions=True)
         await self.sources.client.aclose()
 
+    def reconnect(self, now):
+        binding = interface()
+        changed = binding != self.binding
+        if self.dht_nodes:
+            self.rebinds = 0
+            self.next_rebind = now + 90
+        if not changed and (
+            self.dht_nodes != 0 or now < self.next_rebind or self.rebinds >= 3
+        ):
+            return
+        if changed:
+            self.rebinds = 0
+            self.session.apply_settings({"listen_interfaces": binding})
+            self.binding = binding
+        else:
+            self.session.reopen_network_sockets(0)
+            self.rebinds += 1
+        self.dht_nodes = None
+        self.next_rebind = now + 90 * 2**self.rebinds
+        for j in self.jobs.values():
+            if j.state in ("processing", "downloading"):
+                j.announced = 0
+                j.web_retry = 0
+                j.handle.force_reannounce()
+                j.handle.force_dht_announce()
+        self.s.event("Rede • " + binding + " • reconexão DHT")
+
+    def abandon(self, j):
+        # Stop speculative work only. Explicit downloads and shared readers survive.
+        if j.readers or not j.transient or j.state in ("cached", "partial", "failed"):
+            return
+        if j.web_task:
+            j.web_task.cancel()
+        j.handle.pause()
+        j.scouting = False
+        j.state = "queued"
+        j.retry = float("inf")
+
     def tick(self):
         now = time.monotonic()
         if not self.enabled:
@@ -650,6 +757,8 @@ class Engine:
                 j.speed = j.upload = j.web_rate = j.peers = 0
             return
         if now - self.dht_sample > 10:
+            if self.managed:
+                self.reconnect(now)
             self.session.post_dht_stats()
             self.dht_sample = now
         if now - self.sampled >= 5:
@@ -663,13 +772,19 @@ class Engine:
             budget = connection_budget(
                 self.max_connections, available, self.cpu, self.temp, active
             )
+            self.scout_limit = (
+                1 if budget <= 16 or (self.temp is not None and self.temp >= 45) else 2
+            )
             if budget != self.connections:
                 self.session.apply_settings({"connections_limit": budget})
                 self.connections = budget
             self.sampled = now
         slots = self.slots
+        scouting = 0
         for j in list(self.jobs.values()):
-            if j.key not in self.jobs:
+            if j.key not in self.jobs or (
+                j.state == "queued" and j.retry == float("inf") and not j.readers
+            ):
                 continue
             h = j.handle
             st = h.status(0)
@@ -693,7 +808,33 @@ class Engine:
                 j.done = st.total_done
                 j.changed = now
                 j.attempts = 0
+            if j.warm_until:
+                if (
+                    st.has_metadata
+                    or now >= j.warm_until
+                    or st.errc.value()
+                    or any(x.readers for x in self.jobs.values())
+                ):
+                    j.warm_until = 0
+                    if st.has_metadata:
+                        self.s.sql(
+                            "UPDATE jobs SET info=? WHERE hash=?",
+                            (h.torrent_file().info_section(), j.key),
+                        )
+                    self.abandon(j)
+                else:
+                    scouting += 1
+                continue
+            if j.scouting:
+                if st.has_metadata or not j.readers or st.errc.value():
+                    j.scouting = False
+                    j.state = "queued"
+                else:
+                    scouting += 1
+                    continue
             if j.state in ("failed", "queued"):
+                if not st.paused and not j.readers:
+                    h.pause()
                 continue
             if (
                 j.state in ("cached", "partial")
@@ -777,14 +918,33 @@ class Engine:
             if (
                 old.readers
                 and old.state in ("processing", "downloading")
+                and not old.playing
+                and not old.scouting
                 and not old.speed
                 and not old.web_task
-                and now - old.changed > 8
+                and now - old.changed > 3
             ):
                 old.handle.pause()
                 old.state = "queued"
                 old.retry = now + 3
                 slots += 1
+        # upload_mode blocks payload until metadata is validated in admit().
+        # Metadata-only readers use a separate bounded budget.
+        for j in self.jobs.values():
+            if scouting >= self.scout_limit:
+                break
+            if (
+                j.readers
+                and j.state == "queued"
+                and j.retry <= now
+                and not j.files
+                and not j.handle.status(0).has_metadata
+            ):
+                j.scouting = True
+                j.state = "processing"
+                j.handle.resume()
+                j.changed = now
+                scouting += 1
         # Active readers preempt background transfers.
         waiting = sum(
             1
@@ -794,14 +954,26 @@ class Engine:
         for old in sorted(self.jobs.values(), key=lambda x: x.changed):
             if slots >= waiting:
                 break
-            if not old.readers and old.state in ("processing", "downloading"):
+            if (
+                not old.readers
+                and not old.scouting
+                and old.state in ("processing", "downloading")
+            ):
                 if old.web_task:
                     old.web_task.cancel()
                 old.handle.pause()
                 old.state = "queued"
                 old.changed = now
                 slots += 1
-        for j in sorted(self.jobs.values(), key=lambda x: (-x.readers, x.changed)):
+        for j in sorted(
+            self.jobs.values(),
+            key=lambda x: (
+                -x.playing,
+                -x.readers,
+                not x.diag.get("metadata"),
+                x.changed,
+            ),
+        ):
             if slots <= 0:
                 break
             if j.state == "failed" and j.retry and now >= j.retry:
@@ -809,6 +981,8 @@ class Engine:
                 j.state = "queued"
                 j.reason = ""
             if j.state == "queued" and j.retry <= now:
+                if j.readers and not j.files and not j.handle.status(0).has_metadata:
+                    continue
                 if j.files and self.reserved() + max(0, j.size - j.done) > self.quota():
                     j.retry = now + 5
                     continue
@@ -846,12 +1020,13 @@ class Engine:
             except Exception as e:
                 self.s.event("Erro no motor • " + type(e).__name__)
             busy = self.enabled and any(
-                j.state in ("processing", "downloading", "queued")
+                j.state in ("processing", "downloading")
+                or (j.state == "queued" and j.retry <= time.monotonic())
                 for j in self.jobs.values()
             )
             delay = (
-                0.08
-                if busy and any(j.readers and not j.files for j in self.jobs.values())
+                0.04
+                if any(j.readers and not j.playing for j in self.jobs.values())
                 else 0.25
                 if busy
                 else 1.5

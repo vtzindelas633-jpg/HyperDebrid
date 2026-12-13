@@ -105,23 +105,38 @@ async def flush(job):
         await asyncio.wait_for(job.flushed.wait(), 4)
 
 
-async def probe(job, file, path):
+async def probe(job, file, path, state, slots):
     idx = file["index"]
     if idx in job.probes:
         return job.probes[idx]
+    saved = state.sql(
+        "SELECT height FROM media_probe WHERE hash=? AND idx=?", (job.key, idx)
+    ).fetchone()
+    if saved and path.is_file() and 720 < saved[0] <= 1080:
+        job.probes[idx] = 1080
+        return 1080
     mp4 = path.suffix.lower() == ".mp4"
-    await buffer(job, file, 0, MB, 3 * MB)
+    await buffer(job, file, 0, min(MB, max(256 * 1024, job.piece)), 2 * MB)
     await flush(job)
     if mp4:
         with path.open("rb") as source:
-            header = await asyncio.to_thread(source.read, min(MB, file["size"]))
+            header = await asyncio.to_thread(
+                source.read, min(MB, max(256 * 1024, job.piece), file["size"])
+            )
         if b"moov" not in header:
             await buffer(job, file, max(0, file["size"] - 2 * MB), 2 * MB, 0)
             await flush(job)
+    async with slots:
+        return await inspect_video(job, idx, path, mp4, state)
+
+
+async def inspect_video(job, idx, path, mp4, state):
     proc = await asyncio.create_subprocess_exec(
         "ffprobe",
         "-v",
         "error",
+        "-threads",
+        "1",
         "-protocol_whitelist",
         "file",
         "-f",
@@ -160,6 +175,10 @@ async def probe(job, file, path):
             f"Vídeo incompatível • {v.get('width')}×{v.get('height')} • {v.get('codec_name')} • {v.get('field_order', '')}"
         )
         raise ValueError(job.invalid[idx])
+    state.sql(
+        "INSERT OR REPLACE INTO media_probe VALUES(?,?,?,?)",
+        (job.key, idx, videos[0]["codec_name"], videos[0]["height"]),
+    )
     job.probes[idx] = 1080
     return job.probes[idx]
 
@@ -182,6 +201,7 @@ class HyperStream:
         self.locks = weakref.WeakValueDictionary()
         self.active = {}
         self.start_ms = None
+        self.probe_slots = asyncio.Semaphore(1)
         self.slots = asyncio.Semaphore(int(os.getenv("MAX_STREAMS", "8")))
 
     def record(self, uid, name, j, n, failed):
@@ -221,18 +241,119 @@ class HyperStream:
                 results[0].release()
         return response
 
+    async def candidate(self, choice, uid, value, held, limit):
+        try:
+            j = self.engine.add(choice["hash"], uid, choice.get("trackers"), choice)
+        except HTTPException as exc:
+            if exc.status_code == 503:
+                return None
+            raise
+        held.append(j)
+        j.readers += 1
+        phase = "metadados"
+        try:
+            async with asyncio.timeout(
+                min(
+                    limit,
+                    float(
+                        os.getenv("METADATA_TIMEOUT", os.getenv("START_TIMEOUT", "60"))
+                    ),
+                )
+            ):
+                while not j.files:
+                    if j.state == "failed":
+                        raise ValueError
+                    await asyncio.sleep(0.035)
+            phase = "buffer"
+            f = select(j.files, choice)
+            self.engine.focus(j, f)
+            if j.state != "cached" and len(j.files) > 1:
+                j.handle.file_priority(f["index"], 7)
+            root = (self.engine.storage / j.key).resolve()
+            path = (root / f["path"]).resolve()
+            if not path.is_relative_to(root) or not root.is_relative_to(
+                self.engine.storage
+            ):
+                raise ValueError
+            spans = ranges(value, f["size"])
+            a, b = spans[0]
+            async with j.probes_lock:
+                height = await probe(j, f, path, self.s, self.probe_slots)
+            if choice.get("res", height) != height:
+                raise ValueError
+            rate = j.speed + j.web_rate
+            initial = max(256 * 1024, min(MB, rate // 2 if rate else 512 * 1024))
+            await buffer(j, f, a, min(b - a + 1, initial), window(rate, initial, 0))
+            return choice, j, f, path, spans
+        except (TimeoutError, OSError, ValueError, RuntimeError) as exc:
+            j.diag["playback"] = phase + " • " + type(exc).__name__
+            self.s.event(f"Falha em {phase} • {j.key[:10]} • {type(exc).__name__}")
+            j.failures[tuple(choice.get("episode") or [])] = int(time.time())
+            self.record(uid, choice.get("title", "Magnet"), j, 0, True)
+            held.remove(j)
+            j.readers -= 1
+            self.engine.abandon(j)
+            return None
+
+    async def choose(self, choices, uid, value, held):
+        # Two bounded preparations share one payload budget. No bytes leave
+        # the server until the winning file is validated and pinned.
+        tasks = []
+
+        async def run(choice, delay):
+            if delay:
+                await asyncio.sleep(delay)
+            return await self.candidate(
+                choice,
+                uid,
+                value,
+                held,
+                8 if len(choices) > 2 and choice is choices[0] else 60,
+            )
+
+        try:
+            for n, choice in enumerate(choices[:2]):
+                tasks.append(asyncio.create_task(run(choice, 0.35 if n else 0)))
+            pending = list(tasks)
+            while pending:
+                done, _ = await asyncio.wait(
+                    pending, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in list(pending):
+                    if task in done:
+                        pending.remove(task)
+                        result = task.result()
+                        if result:
+                            return result
+                        if len(tasks) < min(3, len(choices)):
+                            tasks.append(
+                                asyncio.create_task(run(choices[len(tasks)], 0))
+                            )
+                            pending.append(tasks[-1])
+            raise HTTPException(
+                503,
+                "Sem dados suficientes para reprodução",
+                headers={"Retry-After": "5"},
+            )
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def prepare(self, request, tid, sig):
         requested = time.monotonic()
         self.s.verify(tid, sig)
-        try:
-            await asyncio.wait_for(self.slots.acquire(), 3)
-        except TimeoutError:
-            raise HTTPException(
-                503, "Limite de streams atingido", headers={"Retry-After": "5"}
-            ) from None
+        budget = float(os.getenv("PREPARE_TIMEOUT", "30"))
+        acquired = False
         handed_off = False
+        held = []
         try:
-            async with self.locks.setdefault(tid, asyncio.Lock()):
+            async with (
+                asyncio.timeout(budget),
+                self.locks.setdefault(tid, asyncio.Lock()),
+            ):
+                await self.slots.acquire()
+                acquired = True
                 ticket = self.s.verify(tid, sig)
                 uid = ticket["uid"]
                 choices = (
@@ -240,151 +361,85 @@ class HyperStream:
                     if ticket["selected"]
                     else json.loads(ticket["choices"])
                 )
-                for n, choice in enumerate(choices):
-                    j = self.engine.jobs.get(choice["hash"])
-                    if (
-                        not ticket["selected"]
-                        or not j
-                        or j.state != "cached"
-                        or time.time() - j.last >= 30
-                    ):
-                        try:
-                            j = self.engine.add(
-                                choice["hash"], uid, choice.get("trackers"), choice
-                            )
-                        except HTTPException as exc:
-                            if exc.status_code != 503 or n + 1 == len(choices):
-                                raise
-                            continue
-                    j.readers += 1
-                    try:
-                        attempt = time.monotonic()
-                        phase = "metadados"
-                        async with asyncio.timeout(
-                            float(
-                                os.getenv(
-                                    "METADATA_TIMEOUT", os.getenv("START_TIMEOUT", "60")
-                                )
-                            )
-                        ):
-                            while not j.files:
-                                if (
-                                    n + 1 < len(choices)
-                                    and not j.peers
-                                    and time.monotonic() - attempt > 10
-                                ):
-                                    raise TimeoutError
-                                if j.state == "failed":
-                                    raise ValueError
-                                await asyncio.sleep(0.04)
-                        phase = "buffer"
-                        async with asyncio.timeout(
-                            float(os.getenv("START_TIMEOUT", "75"))
-                        ):
-                            f = select(j.files, choice)
-                            self.engine.focus(j, f)
-                            if j.state != "cached" and len(j.files) > 1:
-                                j.handle.file_priority(f["index"], 7)
-                            root = (self.engine.storage / j.key).resolve()
-                            path = (root / f["path"]).resolve()
-                            if not path.is_relative_to(root) or not root.is_relative_to(
-                                self.engine.storage
-                            ):
-                                raise ValueError
-                            if n + 1 < len(choices) and not j.archive and not j.done:
-                                # Give a peerless swarm a bounded head start before fallback.
-                                while (
-                                    not j.peers
-                                    and not j.done
-                                    and j.state not in ("failed", "cached", "partial")
-                                ):
-                                    if time.monotonic() - attempt > 10:
-                                        raise TimeoutError
-                                    await asyncio.sleep(0.1)
-                            async with j.probes_lock:
-                                height = await probe(j, f, path)
-                            if choice.get("res", height) != height:
-                                raise ValueError
-                            value = request.headers.get("range")
-                            spans = ranges(value, f["size"])
-                            a, b = spans[0]
-                            await buffer(j, f, a, min(b - a + 1, MB), 4 * MB)
-                        j.diag.pop("playback", None)
-                        j.failures.pop(tuple(choice.get("episode") or []), None)
-                        self.s.verify(tid, sig)
-                        if not ticket["selected"]:
-                            self.s.sql(
-                                "UPDATE tickets SET selected=? WHERE id=?",
-                                (json.dumps(choice), tid),
-                            )
-                        headers = {
-                            "Accept-Ranges": "bytes",
-                            "Content-Length": str(b - a + 1),
-                            "Cache-Control": "private, no-store",
-                            "Content-Type": "video/mp4"
-                            if path.suffix.lower() == ".mp4"
-                            else "video/x-matroska",
-                        }
-                        frames = []
-                        tail = b""
-                        if len(spans) > 1:
-                            boundary = secrets.token_hex(16)
-                            for first, last in spans:
-                                frames.append(
-                                    f"--{boundary}\r\nContent-Type: {headers['Content-Type']}\r\nContent-Range: bytes {first}-{last}/{f['size']}\r\n\r\n".encode()
-                                )
-                            tail = f"--{boundary}--\r\n".encode()
-                            headers["Content-Type"] = (
-                                "multipart/byteranges; boundary=" + boundary
-                            )
-                            headers["Content-Length"] = str(
-                                len(tail)
-                                + sum(
-                                    len(frame) + end - start + 3
-                                    for frame, (start, end) in zip(
-                                        frames, spans, strict=True
-                                    )
-                                )
-                            )
-                        elif value:
-                            headers["Content-Range"] = f"bytes {a}-{b}/{f['size']}"
-                        status = 206 if value else 200
-                        if request.method == "HEAD":
-                            return Response(headers=headers, status_code=status)
-                        response = self.transfer(
-                            uid,
-                            j,
-                            f,
-                            path,
-                            spans,
-                            frames,
-                            tail,
-                            headers,
-                            status,
-                            requested,
-                        )
-                        handed_off = True
-                        return response
-                    except (TimeoutError, OSError, ValueError, RuntimeError) as exc:
-                        j.diag["playback"] = phase + " • " + type(exc).__name__
-                        self.s.event(
-                            f"Falha em {phase} • {j.key[:10]} • {type(exc).__name__}"
-                        )
-                        j.failures[tuple(choice.get("episode") or [])] = int(
-                            time.time()
-                        )
-                        self.record(uid, choice.get("title", "Magnet"), j, 0, True)
-                    finally:
-                        if not handed_off:
-                            j.readers -= 1
-                            self.engine.wake.set()
-                raise HTTPException(
-                    503,
-                    "Sem dados suficientes para reprodução",
-                    headers={"Retry-After": "5"},
+                choice, j, f, path, spans = await self.choose(
+                    choices, uid, request.headers.get("range"), held
                 )
+                j.diag.pop("playback", None)
+                j.failures.pop(tuple(choice.get("episode") or []), None)
+                self.s.verify(tid, sig)
+                if not ticket["selected"]:
+                    self.s.sql(
+                        "UPDATE tickets SET selected=? WHERE id=?",
+                        (json.dumps(choice), tid),
+                    )
+                value = request.headers.get("range")
+                a, b = spans[0]
+                headers = {
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": str(b - a + 1),
+                    "Cache-Control": "private, no-store",
+                    "Content-Type": "video/mp4"
+                    if path.suffix.lower() == ".mp4"
+                    else "video/x-matroska",
+                }
+                frames = []
+                tail = b""
+                if len(spans) > 1:
+                    boundary = secrets.token_hex(16)
+                    for first, last in spans:
+                        frames.append(
+                            f"--{boundary}\r\nContent-Type: {headers['Content-Type']}\r\nContent-Range: bytes {first}-{last}/{f['size']}\r\n\r\n".encode()
+                        )
+                    tail = f"--{boundary}--\r\n".encode()
+                    headers["Content-Type"] = (
+                        "multipart/byteranges; boundary=" + boundary
+                    )
+                    headers["Content-Length"] = str(
+                        len(tail)
+                        + sum(
+                            len(frame) + end - start + 3
+                            for frame, (start, end) in zip(frames, spans, strict=True)
+                        )
+                    )
+                elif value:
+                    headers["Content-Range"] = f"bytes {a}-{b}/{f['size']}"
+                status = 206 if value else 200
+                if request.method == "HEAD":
+                    return Response(headers=headers, status_code=status)
+                response = self.transfer(
+                    uid,
+                    j,
+                    f,
+                    path,
+                    spans,
+                    frames,
+                    tail,
+                    headers,
+                    status,
+                    requested,
+                )
+                handed_off = True
+                return response
+        except TimeoutError:
+            for job in held:
+                job.diag["playback"] = "Limite global de preparação"
+                for row in choices:
+                    if row["hash"] == job.key:
+                        job.failures[tuple(row.get("episode") or [])] = int(time.time())
+                        self.record(uid, row.get("title", "Magnet"), job, 0, True)
+            raise HTTPException(
+                503, "Tempo de preparação esgotado", headers={"Retry-After": "5"}
+            ) from None
         finally:
-            if not handed_off:
+            for job in held:
+                if handed_off and job is j:
+                    job.playing += 1
+                    self.engine.commit_download(job)
+                    continue
+                job.readers -= 1
+                self.engine.abandon(job)
+            self.engine.wake.set()
+            if acquired and not handed_off:
                 self.slots.release()
 
     def transfer(
@@ -461,6 +516,10 @@ class HyperStream:
                                 stats["start_ms"] = round((now - requested) * 1000, 1)
                                 if a == 0:
                                     self.start_ms = stats["start_ms"]
+                                    self.s.sql(
+                                        "INSERT INTO response_time VALUES(?,?) ON CONFLICT(hash) DO UPDATE SET ms=0.7*ms+0.3*excluded.ms",
+                                        (j.key, self.start_ms),
+                                    )
                             stats["buffer"] = contiguous(j, f, pos)
                             stats["speed"] = int(
                                 (stats["bytes"] - delivered)
@@ -480,6 +539,7 @@ class HyperStream:
         def release():
             self.active.pop(id(stats), None)
             j.readers -= 1
+            j.playing -= 1
             self.engine.wake.set()
             self.slots.release()
             self.record(uid, f["name"], j, stats["bytes"], stats["failed"])

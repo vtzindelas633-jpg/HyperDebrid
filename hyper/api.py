@@ -292,7 +292,7 @@ def create(session_factory=None):
         return dict(
             id="org.hyperdebrid.personal",
             name="HyperDebrid",
-            version="2.1.0",
+            version="2.2.0",
             description="Filmes e séries de fontes autorizadas • 1080p",
             resources=["stream"],
             types=["movie", "series"],
@@ -338,6 +338,8 @@ def create(session_factory=None):
             network=dict(
                 dht=e.session.is_dht_running(),
                 nodes=e.dht_nodes,
+                interface=e.binding,
+                reconnects=e.rebinds,
                 listening=e.session.is_listening(),
                 port=e.session.listen_port(),
             ),

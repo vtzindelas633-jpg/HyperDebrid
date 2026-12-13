@@ -93,6 +93,7 @@ def commands(cfg, ip):
         "METADATA_TIMEOUT",
         "READ_TIMEOUT",
         "STALL_SECONDS",
+        "PREPARE_TIMEOUT",
         "CONNECTIONS",
         "UPLOAD_KB",
     ):

@@ -16,7 +16,7 @@ jobs:
       MOVIE_ID: ${{ matrix.movie }}
       FULL_MOVIE: "1"
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,5 +27,14 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-          pip install -r requirements.txt
-          PYTHONPATH=. python -u tests/archive_live.py
+          pip install -r requirements-dev.txt
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 0d015f7aec808b94621164713f37a4d168e3e100
+          path: baseline
+      - name: Medir início com v2.1.0
+        run: FULL_MOVIE=0 PYTHONPATH=baseline python -u tests/archive_live.py
+      - name: Validar início e reprodução na revisão atual
+        if: always()
+        run: PYTHONPATH=. python -u tests/archive_live.py

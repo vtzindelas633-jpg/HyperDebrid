@@ -1,7 +1,7 @@
 services:
   hyperdebrid:
     build: .
-    image: hyperdebrid:2.1.0
+    image: hyperdebrid:2.2.0
     init: true
     restart: unless-stopped
     read_only: true
@@ -12,8 +12,8 @@ services:
       - hyper_data:/data
     ports:
       - "${BIND_IP:-127.0.0.1}:${LOCAL_PORT:-3000}:3000"
-      - "${BT_PORT:-6881}:6881/tcp"
-      - "${BT_PORT:-6881}:6881/udp"
+      - "${BT_PORT:-6882}:6882/tcp"
+      - "${BT_PORT:-6882}:6882/udp"
     environment:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
       COMET_URLS: ${COMET_URLS:-http://comet:8000}
@@ -33,6 +33,7 @@ services:
       CONNECTIONS: ${CONNECTIONS:-160}
       TRACKERS: ${TRACKERS:-}
       UPLOAD_KB: ${UPLOAD_KB:-1024}
+      PREPARE_TIMEOUT: ${PREPARE_TIMEOUT:-30}
       START_TIMEOUT: ${START_TIMEOUT:-75}
       METADATA_TIMEOUT: ${METADATA_TIMEOUT:-60}
       ARCHIVE_ITEMS: ${ARCHIVE_ITEMS-tt1254207=big_buck_bunny_1080p_stereo tt1727587=sintel_202604 tt2285752=tears-of-steel_202610 tt0807840=elephants_dream.2006en1920x1080.10bit.flac.5.1}

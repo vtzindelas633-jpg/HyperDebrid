@@ -118,7 +118,7 @@ def score(row, profile, job, history):
     reliability = history.get(row["hash"], 0.5)
     compatible = "H.264" in row["tags"] and row["res"] == 1080
     return (
-        (1000 if cached else 0)
+        (2000 if cached else 0)
         + (
             420
             if row.get("archive") and not (job and job.diag.get("failures", 0) >= 2)

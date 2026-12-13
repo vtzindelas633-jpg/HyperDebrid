@@ -232,7 +232,7 @@ class Engine:
             job.persisted = now
         entry = self.sources.entries.get(key)
         if entry:
-            if entry.item:
+            if entry.item and job.archive != entry.item:
                 job.archive = entry.item
                 self.s.sql(
                     "INSERT OR REPLACE INTO archive_sources VALUES(?,?)",

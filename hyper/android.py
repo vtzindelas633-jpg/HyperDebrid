@@ -119,6 +119,7 @@ async def main():
     info = {"services": {}, "dns": "Desativado", "expiry": None}
     tasks = {}
     last = None
+    comet_url = None
     next_dns = 0
     renew = 0
     flag = ROOT / "stop"
@@ -126,22 +127,7 @@ async def main():
         trust_env=False, timeout=4, limits=httpx.Limits(max_keepalive_connections=0)
     ) as client:
         try:
-            if not cfg.get("COMET_URLS"):
-                _, _, _, env = commands(
-                    cfg, address(cfg, lan_address()) or "192.168.1.1"
-                )
-                tasks["comet"] = asyncio.create_task(
-                    monitor(
-                        client,
-                        info,
-                        "Comet",
-                        "http://127.0.0.1:18080/health",
-                        ["/app/.venv/bin/python", "-m", "comet.main"],
-                        env,
-                        "/app",
-                    )
-                )
-            else:
+            if cfg.get("COMET_URLS"):
                 for i, provider in enumerate(cfg["COMET_URLS"].split(",")):
                     tasks[f"comet{i}"] = asyncio.create_task(
                         monitor(
@@ -193,7 +179,24 @@ async def main():
                         last = None
                         info["services"]["HyperDebrid"]["status"] = "Aguardando Wi-Fi"
                 else:
-                    url, cmd, hd, _ = commands(cfg, ip)
+                    url, cmd, hd, env = commands(cfg, ip)
+                    if not cfg.get("COMET_URLS") and url != comet_url:
+                        if "comet" in tasks:
+                            tasks["comet"].cancel()
+                            await asyncio.gather(tasks["comet"], return_exceptions=True)
+                        comet_url = url
+                        tasks["comet"] = asyncio.create_task(
+                            monitor(
+                                client,
+                                info,
+                                "Comet",
+                                "http://127.0.0.1:18080/health",
+                                ["/app/.venv/bin/python", "-m", "comet.main"],
+                                env,
+                                "/app",
+                            )
+                        )
+
                     host = urlsplit(url).hostname or ""
                     now = time.monotonic()
                     tls = cfg.get("TLS_CERT")
@@ -217,8 +220,7 @@ async def main():
                         if "hd" in tasks:
                             tasks["hd"].cancel()
                             await asyncio.gather(tasks["hd"], return_exceptions=True)
-                        if not last or ip != last[0]:
-                            next_dns = 0
+                        next_dns = 0
                         last = (ip, stamp)
                         print(
                             f"HyperCloud • {url} • chave em data/ADMIN_KEY", flush=True

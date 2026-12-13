@@ -7,6 +7,7 @@ import re
 import ssl
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 import psutil
@@ -24,7 +25,7 @@ def private(ip):
         return False
 
 
-def address(cfg, detected, previous=None):
+def address(cfg, detected):
     fixed = cfg.get("LAN_IP")
     auto = (
         cfg.get(
@@ -35,11 +36,7 @@ def address(cfg, detected, previous=None):
     )
     candidate = detected if auto or not fixed else fixed
     if not private(candidate):
-        return (
-            None
-            if auto and detected
-            else previous or (fixed if private(fixed) else None)
-        )
+        return None
     subnet = cfg.get("HOME_CIDR")
     if subnet and ipaddress.ip_address(candidate) not in ipaddress.ip_network(
         subnet, strict=False
@@ -138,6 +135,21 @@ async def terminate(process):
             pass
 
 
+async def listening(url):
+    # Never start a duplicate just because the existing listener has bad HTTP/TLS.
+    target = urlsplit(url)
+    try:
+        async with asyncio.timeout(2):
+            _, writer = await asyncio.open_connection(
+                target.hostname,
+                target.port or (443 if target.scheme == "https" else 80),
+            )
+            writer.close()
+            return True
+    except (OSError, TimeoutError):
+        return False
+
+
 async def monitor(
     client,
     info,
@@ -155,13 +167,14 @@ async def monitor(
     delay = 2
     failures = 0
     recovered = False
-    if bridge and not await healthy(client, url, host):
+    if bridge and not await listening(url):
+        data["managed"] = True
         bridge.touch()
     while True:
         process = None
         start = time.monotonic()
         try:
-            if cmd and not await healthy(client, url, host):
+            if cmd and not await listening(url):
                 process = await asyncio.create_subprocess_exec(
                     *cmd,
                     env=env,
@@ -192,7 +205,8 @@ async def monitor(
                     except TimeoutError:
                         continue
                 if failures >= 4 and (cmd or bridge):
-                    if bridge:
+                    if bridge and (data.get("managed") or not await listening(url)):
+                        data["managed"] = True
                         bridge.touch()
                     break
                 await asyncio.sleep(interval)

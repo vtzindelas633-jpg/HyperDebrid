@@ -1,24 +1,24 @@
-# HyperCloud + HyperDebrid v1.2.0
+# HyperDebrid v2.0.0 — Definitive Edition
 
-**Maximum Speed. Maximum Stability.**
+**Maximum Speed. Maximum Stability. Maximum Availability.**
 
 Servidor pessoal de BitTorrent e reprodução direta para o Stremio. Usa Comet para procurar publicações por IMDb, libtorrent para obter e verificar as peças e o HyperStream Engine para entregar o vídeo por HTTP. O painel e o add-on estão em português brasileiro. Não requer assinatura de debrid.
 
 Use somente arquivos que você possa baixar e redistribuir. O cliente BitTorrent também envia peças aos peers e expõe o IP público da VPS. Confirme as regras da hospedagem e os direitos de cada obra. O software não verifica licenças de conteúdo.
 
-## Atualizar da v1.1.1 no Termux ARM64
+## Atualizar da v1.2.0 no Termux ARM64
 
 Pare a sessão antiga do HyperCloud com **Ctrl+C**. Aguarde o servidor encerrar. Pause rotinas antigas de atualização do IP e não execute dois renovadores simultaneamente. No Termux, use uma linha na instalação existente.
 
 ```sh
-cd ~/HyperDebrid && git fetch origin tag v1.2.0 && bash -c "$(git show v1.2.0:scripts/update-termux.sh)"
+cd ~/HyperDebrid && git fetch origin tag v2.0.0 && bash -c "$(git show v2.0.0:scripts/update-termux.sh)"
 ```
 
 O Git baixa a tag antes de trocar os arquivos. O atualizador recusa alterações locais em arquivos rastreados, salva a revisão e cria um backup privado em `backups/`. Só então muda o código e inicia o supervisor em segundo plano. Funciona também em um clone da tag antiga com HEAD destacado. A distribuição hypercloud, o ambiente Python e o FFmpeg são reutilizados. A lista de dependências é a mesma. A URL pública, o manifesto, as chaves do add-on e a base SQLite permanecem válidos.
 
 O backup exige espaço para o banco e as configurações. Inclui o código em formato Git bundle, `data.tar` com SQLite, chaves e certificados em data, o .env existente, ~/.acme.sh, ~/.config/Jackett e dados do Comet em /app/data da distribuição hypercloud. Arquivos externos em outros caminhos ou distribuições continuam no lugar e não entram na cópia. Os vídeos em data/files são reaproveitados sem duplicação. Exclusões posteriores de cache não são reversíveis pelo backup. Guarde o diretório de backup como segredo, de preferência também em mídia privada criptografada.
 
-Sem confirmação de saúde do HyperDebrid e do Comet local em até 150 s, o script solicita a parada e volta ao código anterior se a parada for confirmada. Isso evita executar dois servidores no mesmo banco. Em caso de falha de parada, confira a sessão e data/host.log. O rollback preserva as chaves e os dados correntes. A v1.1.1 volta ao funcionamento em primeiro plano. Para recuperar um arquivo corrompido, pare os serviços, extraia data.tar em uma pasta privada separada e restaure apenas o arquivo necessário. Para SQLite, mantenha juntos banco, WAL e SHM da mesma cópia. O backup não restaura a zona DNS.
+Sem confirmação de saúde do HyperDebrid e do Comet local em até 150 s, o script solicita a parada e volta ao código anterior se a parada for confirmada. Isso evita executar dois servidores no mesmo banco. Em caso de falha de parada, confira a sessão e data/host.log. O rollback preserva as chaves e os dados correntes. A v1.2.0 volta ao funcionamento em primeiro plano. Para recuperar um arquivo corrompido, pare os serviços, extraia data.tar em uma pasta privada separada e restaure apenas o arquivo necessário. Para SQLite, mantenha juntos banco, WAL e SHM da mesma cópia. O backup não restaura a zona DNS.
 
 | Ação no diretório ~/HyperDebrid | Comando |
 |---|---|
@@ -30,6 +30,47 @@ Sem confirmação de saúde do HyperDebrid e do Comet local em até 150 s, o scr
 | Restaurar a revisão anterior | `bash scripts/cloud.sh rollback` |
 
 O modo clássico `bash scripts/termux.sh` continua disponível. Em Linux, faça o backup com o serviço parado, atualize o clone e execute `docker compose up -d --build` sem excluir volumes. No Docker, a recuperação é feita pelas políticas do Compose. O supervisor de processos, o DuckDNS e o acme.sh abaixo são específicos do Termux.
+
+## Quando o Stremio não mostrar opções
+
+1. Abra **Configurações → Configurar fontes autorizadas → Verificar indexadores** no HyperCloud. Confira se Jackett ou Prowlarr responde. A URL e a chave existentes vêm do ambiente. Selecione somente indexadores autorizados e salve. A seleção controla a busca direta. Para restringir também o Comet, use as listas explícitas no ambiente do Comet.
+2. Em **Diagnósticos**, use **Abrir último relatório** após abrir o título no Stremio. Para repetir sem aguardar o cache do HyperDebrid, use **Testar busca** com um IMDb de filme ou com a temporada e o episódio, por exemplo `tt1234567:2:3`. Essa ação consulta fontes sem iniciar downloads e sem criar links de reprodução. O Comet e os indexadores podem manter caches próprios.
+3. Veja quantos registros vieram de cada consulta, as falhas e a lista de descartes por origem e posição. Confira as fontes aceitas, os metadados disponíveis, peers observados e seeders declarados. O servidor apresenta até 24 opções por consulta. O diagnóstico reflete a última busca do servidor e não contém chaves de acesso.
+4. Com zero registros brutos, verifique o acesso do servidor aos indexadores e a disponibilidade da obra no catálogo autorizado. Um provedor que responde com uma lista vazia não informa necessariamente seu motivo interno. Com resultados descartados, confira se a publicação tem hash utilizável, identidade compatível e evidência de Full HD. Se o vídeo não abrir, consulte também **Diagnóstico dos torrents**.
+
+### HyperSearch e HyperAvailability
+
+O Comet continua em paralelo com a biblioteca e os catálogos autorizados. Se houver URL, chave, busca ativa e IDs explícitos no ambiente, a busca complementar consulta diretamente os indexadores indicados. Com uma lista vazia, a busca direta aguarda a seleção pelo assistente. A lista do assistente persiste no SQLite. Reutilize os segredos atuais. Não há nova chave do HyperDebrid ou de um serviço pago. Um Jackett ou Prowlarr externo precisa estar acessível também ao HyperDebrid.
+
+- A busca complementar consulta IMDb, até quatro variantes de título e, em séries, também SxxExx. Confere IDs ou título normalizado e ano quando disponíveis. O cache de títulos dura 24 h. Cadastre até três bases de metadados compatíveis com Stremio em `TITLE_URLS` separadas por vírgula. Com o Cinemeta padrão, consultas por título podem enviar o IMDb ao Cinemeta e ao Wikidata para recuperar nomes originais, em português e alternativos. Use `WIKIDATA_TITLES=false` para desligar o segundo ou `TITLE_URLS=` para desativar ambos. Os catálogos podem omitir traduções ou limitar consultas.
+- A busca direta utiliza BTIH v1 ou magnet e não segue links de download arbitrários. Para resultados que só oferecem uma URL de torrent, use o resolvedor do Comet ou um .torrent autorizado em data/torrents. Um nome de arquivo sem IMDb pode ser associado pelo título interno. Para um pacote, use por exemplo `tt1234567.torrent` ou `tt1234567:2.torrent`. A seleção do episódio exige numeração reconhecível. O servidor não escolhe um episódio por ordem alfabética.
+- O painel permite adicionar itens públicos autorizados do Archive. O catálogo padrão inclui [Big Buck Bunny](https://archive.org/details/big_buck_bunny_1080p_stereo), [Sintel](https://archive.org/details/sintel_202604), [Tears of Steel](https://archive.org/details/tears-of-steel_202610) e [Elephants Dream](https://archive.org/details/elephants_dream.2006en1920x1080.10bit.flac.5.1), projetos abertos da Blender Foundation e seus realizadores. Consulte os créditos e as licenças das obras originais. Uma configuração ARCHIVE_ITEMS preexistente substitui os padrões, inclusive se contiver apenas o primeiro filme. Para manter a configuração e acrescentar os outros três, cole no assistente os pares abaixo.
+
+```text
+tt1727587=sintel_202604 tt2285752=tears-of-steel_202610 tt0807840=elephants_dream.2006en1920x1080.10bit.flac.5.1
+```
+
+- **Cache** significa que o conteúdo correspondente foi verificado pelo libtorrent. **Sob demanda** indica uma publicação identificada, ainda sujeita à disponibilidade de dados e à validação por FFprobe. Uma contagem desconhecida não equivale a zero. A busca exclui fontes com zero seeders declarados sem dados, peers ou web seed conhecidos, arquivos incompatíveis detectados e tentativas recentes malsucedidas. O fallback preserva resolução, idioma e marcadores técnicos antes de fixar a fonte. A indisponibilidade de todas as alternativas não pode ser resolvida localmente.
+- O assistente usa `GET/PUT /admin/providers`, `GET /admin/search` e `POST /admin/search/{id}`, com a chave administrativa. A resposta identifica falhas de transporte, posição das rejeições e disponibilidade observada. Há limites de 16 indexadores por serviço, 500 registros por resposta de pesquisa remota e 150 candidatos únicos por título. O Android mantém até 16 consultas na memória. O cache de referências locais no SQLite considera até 128 títulos recentes.
+
+### Comparação reproduzível
+
+| Mesmo conjunto local | v1.2.0 | v2.0.0 |
+|---|---:|---:|
+| Consultas com opção no add-on | 3/7 | 7/7 |
+| Transferências completas conferidas byte a byte | 2/7 | 7/7 |
+
+O teste usa duas amostras autorizadas, um episódio avulso e quatro casos de um pacote com duas temporadas. Os episódios são cenários de laboratório com IDs de teste e trechos reutilizados. O primeiro trecho vem de Big Buck Bunny (Blender Foundation, CC BY 3.0) em 1920×1080. O segundo foi reduzido de [Sintel](https://archive.org/details/Sintel) (Blender Foundation, CC BY 3.0) para 1920×818 somente na preparação do teste. O material não é distribuído no repositório. O benchmark mede recuperação de casos conhecidos, não a cobertura geral do Jackett ou de uma coleção comercial.
+
+Com as dependências de desenvolvimento e os dois trechos MP4 autorizados, execute o mesmo script da v2 em dois ambientes de importação. Os caminhos de exemplo pressupõem execução na raiz do clone v2.
+
+```sh
+git worktree add --detach ../hd120 v1.2.0
+PYTHONPATH=../hd120 .venv/bin/python tests/coverage_live.py primeiro.mp4 segundo.mp4
+PYTHONPATH=. .venv/bin/python tests/coverage_live.py primeiro.mp4 segundo.mp4
+```
+
+O teste usa sessões BitTorrent reais em loopback. Compara o hash do pacote entre rodadas no log, verifica respostas HTTP 206, compara os bytes e reabre o cache sem seeder quando todos os casos passam. Separadamente, a [matriz de reprodução externa](https://github.com/vtzindelas633-jpg/HyperDebrid/actions/runs/49133371914) consultou o Archive e decodificou 24 quadros de cada um dos quatro filmes, com seeks. Essa prova externa não faz download integral das quatro obras. O teste do Comet usa o projeto original com servidores locais de contrato para Jackett e Prowlarr. Não houve teste físico desta versão na TV ou no Galaxy A32 nem acesso à biblioteca particular do usuário.
 
 ### HyperRecovery e HyperRAM
 
@@ -55,7 +96,7 @@ Preserve PUBLIC_URL, TLS_CERT e TLS_KEY de data/android.env. Para uma URL https:
 
 A fila acorda ao receber trabalho. O ranking favorece cache completo, disponibilidade medida, PT-BR e H.264. Resultados anteriores podem ser usados por mais 30 s enquanto a busca é atualizada. O transporte HTTPS separa pools por hostname com IP validado. O motor prioriza de 1 a 12 MiB à frente conforme a taxa do BitTorrent e do Archive, variação de velocidade e demanda HTTP. Novas tentativas de leitura usam peças verificadas. Não há transcodificação. No painel, a velocidade é a de entrega HTTP, o buffer corresponde aos bytes contíguos disponíveis no servidor (amostra de até 16 MiB durante download) e o início mede o primeiro bloco solicitado a partir do byte zero. Esses dados não medem o buffer ou o primeiro quadro exibido pela TV.
 
-### Medições e validação da v1.2.0
+### Histórico de medições da v1.2.0
 
 Três execuções por versão no mesmo ambiente Linux, com libtorrent, SQLite, FFprobe e o MP4 autorizado de Big Buck Bunny no disco. A primeira requisição inclui busca local, rechecagem do torrent, análise do arquivo e leitura de 64 KiB. Cada rodada também mede 80 buscas e 80 seeks conferidos byte a byte no cliente ASGI local. A tabela mostra medianas entre as rodadas. Para reproduzir, use o mesmo tests/benchmark.py com PYTHONPATH apontando para cada revisão e passe o caminho do MP4 com 1080p no nome.
 
@@ -72,7 +113,7 @@ No Stremio reabra **Big Buck Bunny (2008)**, IMDb `tt1254207`. Selecione **Inter
 ### Metadados e fontes autorizadas
 
 - Para usar um arquivo local, salve o .torrent autorizado em `~/HyperDebrid/data/torrents/` no Termux ou em `/data/torrents/` dentro do volume do Docker. Reinicie o serviço. Um arquivo como `tt1234567.edicao.torrent` também aparece na busca do respectivo IMDb quando há um vídeo com nome e resolução compatíveis. Em séries use o prefixo completo, por exemplo `tt1234567:1:2.torrent`. Com qualquer nome, o motor pode reutilizar os metadados para o mesmo BTIH de um resultado do Comet. Limites de 128 arquivos, 4 MiB por arquivo e 32 MiB de metadados locais. Os arquivos locais sozinhos não fornecem os bytes do vídeo.
-- O item padrão é [Big Buck Bunny 1080p](https://archive.org/details/big_buck_bunny_1080p_stereo), © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). O torrent contém mais de uma cópia, cerca de 646 MB no total. Garanta espaço para o pacote e a reserva de disco. O player pode começar enquanto o download continua.
+- Uma das edições padrão é [Big Buck Bunny 1080p](https://archive.org/details/big_buck_bunny_1080p_stereo), © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). O torrent contém mais de uma cópia, cerca de 646 MB no total. Garanta espaço para o pacote e a reserva de disco. O player pode começar enquanto o download continua.
 - Defina `ARCHIVE_ITEMS=tt1254207=big_buck_bunny_1080p_stereo` em `data/android.env` ou `.env` para escolher o mapeamento. Para mais itens, separe os pares IMDb=identificador por espaços. No Compose coloque o valor inteiro entre aspas quando incluir espaços. Um valor vazio desativa o catálogo Archive. Use somente itens autorizados e disponíveis publicamente. A fonte precisa ter o arquivo oficial `<identificador>_archive.torrent` e arquivos com suporte a Range. O nome do diretório raiz precisa corresponder ao identificador. O leitor HTTPS atende peças de até 8 MiB e não reconstrói arquivos de preenchimento.
 - O motor aceita somente destinos HTTPS canônicos do Archive, valida o caminho a cada redirecionamento, exige IPv4 público e fixa o IP verificado na conexão TLS. Ele confere o Content-Range e o hash de cada peça, inclusive nas fronteiras entre arquivos. URLs de web seeds, peers e nós arbitrários de magnets e arquivos .torrent são descartados.
 - Trackers recebidos de fontes passam por uma lista de endpoints exatos em `hyper/sources.py`. Para acrescentar trackers confiáveis use `TRACKERS` com URLs separadas por espaços. A lista do operador é uma configuração privilegiada. O Android também lê TRACKERS, CONNECTIONS, UPLOAD_KB, METADATA_TIMEOUT, START_TIMEOUT, READ_TIMEOUT e STALL_SECONDS sem modificar o arquivo existente.
@@ -97,7 +138,7 @@ Use o Termux de 64 bits atualizado pelo F-Droid ou pelo repositório oficial. O 
 pkg update
 pkg install git -y
 cd "$HOME"
-git clone --branch v1.2.0 https://github.com/vtzindelas633-jpg/HyperDebrid.git
+git clone --branch v2.0.0 https://github.com/vtzindelas633-jpg/HyperDebrid.git
 cd HyperDebrid
 bash scripts/termux.sh
 ```
@@ -162,7 +203,7 @@ PROWLARR_API_KEY=
 PROWLARR_INDEXERS=["1"]
 ```
 
-Preencha as chaves dos serviços habilitados. Desative os demais com `false`. A lista vazia `[]` permite que o Comet descubra todos os indexadores saudáveis daquele serviço. Prefira uma lista explícita. Para usar instâncias externas confiáveis, configure `COMET_URLS` com bases separadas por vírgula, sem `/manifest.json`, credenciais HTTP, query ou fragmento. Cada base precisa retornar streams com `infoHash` e `behaviorHints.filename`. Configure a instância para retornar torrents. URLs exclusivas de debrids externos são ignoradas.
+Preencha as chaves dos serviços habilitados. Desative os demais com `false`. A lista vazia `[]` permite que o Comet descubra todos os indexadores saudáveis daquele serviço. Prefira uma lista explícita. Para usar instâncias externas confiáveis, configure `COMET_URLS` com bases separadas por vírgula, sem `/manifest.json`, credenciais HTTP, query ou fragmento. Cada base precisa retornar streams com hash ou magnet e dados suficientes para identificar o vídeo. Configure a instância para retornar torrents. URLs exclusivas de debrids externos são ignoradas.
 
 O painel permite habilitar e desabilitar instâncias por posição, definir timeout e ajustar o cache de pesquisa. Os endereços e segredos ficam sob controle do operador no ambiente. Se reordenar as URLs, revise as seleções. O status indica o resultado da última consulta HTTP ao Comet. Um HTTP 200 com zero resultados pode refletir uma fonte fora do ar, metadados ausentes, filtros ou uma busca sem correspondências.
 
@@ -178,11 +219,11 @@ O manifesto individual tem o caminho `/addon/{chave}/manifest.json`. Trate a URL
 ## Reprodução e classificação
 
 - Filmes usam `tt1234567`. Episódios usam `tt1234567:1:2`. O add-on atende `/addon/{chave}/stream/{movie|series}/{id}.json`. A seleção de séries requer identificação do episódio no arquivo, como S01E02 ou 1x02. Lotes sem numeração reconhecível podem ficar indisponíveis.
-- A consulta usa um pool HTTP assíncrono, concorrência limitada, até três tentativas com espera exponencial, cache por ID e deduplicação por BTIH. O add-on informa seeders apenas quando o provedor os relata. A disponibilidade em cache exige o torrent completo verificado pelo libtorrent.
+- A consulta usa um pool HTTP assíncrono, concorrência limitada, até três tentativas com espera exponencial, cache por ID e deduplicação por BTIH. O add-on informa seeders apenas quando o provedor os relata. O add-on reconhece também episódios completos de um pacote parcial. A API de consulta por hash só anuncia o pacote completo.
 - O ranking combina cache, peers, seeders, vazão observada ou estimada por oferta, tamanho, resolução, perfil, idioma e proporção histórica de transferências bem-sucedidas. Sem medição, a estimativa é relativa. Nenhuma taxa inventada aparece no painel.
 - PT-BR, PT-PT e dual são inferidos de marcadores no nome. Uma publicação dual sem indicação brasileira permanece sem bandeira. O idioma das faixas, o HDR e os codecs informados antes da reprodução dependem da descrição da fonte.
-- A primeira tentativa espera metadados e peças de inicialização. Para MP4 com índice ao final, o motor prioriza também a cauda. O ffprobe valida vídeo H.264, HEVC ou AV1 com resolução real de 1920 × 1080. O filtro estrito exclui versões recortadas com outras alturas. Contêineres MKV e MP4 são enviados sem transcodificar, preservando HDR10, HDR10+, Dolby Vision e faixas AAC, AC3 e E-AC3. O aparelho, aplicativo, tela e receptor de áudio precisam suportar o formato.
-- O motor tenta até duas alternativas de mesma resolução, idioma e marcadores técnicos antes de responder. A primeira fonte selecionada fica associada ao link, inclusive em HEAD e seeks. O arquivo não muda no meio da sessão. Cada nova posição prioriza as peças e uma janela de leitura de 1 a 8 MiB conforme velocidade e variação da taxa de download. São enviados blocos de até 256 KiB após verificação das peças. Um timeout inicial resulta em 503. Uma interrupção após os cabeçalhos encerra a conexão e permite ao player retomar com Range.
+- A primeira tentativa espera metadados e peças de inicialização. Para MP4 com índice ao final, o motor prioriza também a cauda. O ffprobe valida vídeo H.264, HEVC ou AV1 com largura real de 1920 pixels e altura superior a 720 e até 1080. Esse intervalo permite cortes cinematográficos. Vídeos sinalizados como entrelaçados, 720p e UHD são rejeitados. Contêineres MKV e MP4 são enviados sem transcodificar, preservando HDR10, HDR10+, Dolby Vision e faixas AAC, AC3 e E-AC3. O aparelho, aplicativo, tela e receptor de áudio precisam suportar o formato.
+- O motor tenta até duas alternativas de mesma resolução, idioma e marcadores técnicos antes de responder. A primeira fonte selecionada fica associada ao link, inclusive em HEAD e seeks. O arquivo não muda no meio da sessão. Cada nova posição prioriza as peças e uma janela de leitura de 1 a 12 MiB conforme velocidade e variação da taxa de download. São enviados blocos de até 256 KiB após verificação das peças. Um timeout inicial resulta em 503. Uma interrupção após os cabeçalhos encerra a conexão e permite ao player retomar com Range.
 - O histórico registra transferências HTTP, inclusive intervalos, e não o tempo efetivamente assistido. O gráfico soma payload BitTorrent e a taxa dos lotes HTTPS verificados. CPU e RAM refletem o sistema visível ao processo. O gráfico mantém os dois últimos minutos da sessão do navegador.
 
 ## API Store v0
@@ -224,7 +265,7 @@ A configuração salva pelo painel prevalece sobre a cota inicial. Retenção pa
 
 O diretório de dados guarda as chaves, o SQLite, os metadados e os arquivos em subdiretórios por hash. Após reinicialização o libtorrent volta a verificar o conteúdo local. Isso pode atrasar a disponibilidade de arquivos grandes. Use um único processo Uvicorn por volume. Para mais usuários, dimensione rede, SSD e conexões e considere instâncias externas de Comet com PostgreSQL. O Compose prioriza uso pessoal e executa Comet com SQLite e um worker.
 
-São aceitos torrents públicos com BTIH v1, incluindo híbridos que forneçam v1. O motor baixa o torrent inteiro, priorizando o arquivo solicitado. Um pacote de temporada deve caber no disco. Arquivos não reproduzíveis do pacote também ocupam espaço. Não há suporte a torrents privados ou somente v2. O motor usa DHT IPv4, trackers aprovados e, para itens do Archive configurados, web seeds oficiais. Uma publicação exclusiva de um tracker ausente pode não iniciar. Seeders informados por indexadores podem estar desatualizados. Nenhuma disponibilidade ou velocidade mínima é garantida.
+São aceitos torrents públicos com BTIH v1, incluindo híbridos que forneçam v1. Ao iniciar pelo add-on com índice ou episódio identificado, o motor prioriza os arquivos pedidos e mantém prioridade zero para os demais. Peças de fronteira podem incluir bytes de arquivos adjacentes. A adição manual sem seleção ainda permite baixar o pacote inteiro. O HyperStream atende até oito intervalos por requisição, incluindo multipart/byteranges. Não há suporte a torrents privados ou somente v2. O motor usa DHT IPv4, trackers aprovados e, para itens do Archive configurados, web seeds oficiais. Uma publicação exclusiva de um tracker ausente pode não iniciar. Seeders informados por indexadores podem estar desatualizados. Nenhuma disponibilidade ou velocidade mínima é garantida.
 
 ### Segurança
 
@@ -289,7 +330,7 @@ COMET_DIR="$DEPS/comet" .venv/bin/python -m pytest -q
 
 Sem COMET_DIR, o teste externo é pulado. O teste cria um ID IMDb sintético e metadados locais. Duas rotas de protocolo em um servidor HTTP de teste anunciam o mesmo arquivo pelos formatos de Jackett e Prowlarr. O Comet original faz a busca e a deduplicação. O teste consome o manifesto e os streams, transfere bytes e usa o cliente de debrid original do Comet e o SDK Python do StremThru. Os testes não acessam catálogos privados e não são copiados para a imagem. A validação de dispositivos físicos, certificados de produção, indexadores de terceiros e desempenho sustentado depende da instalação.
 
-O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v1.2.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
+O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v2.0.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
 
 ## Projetos e licenças
 

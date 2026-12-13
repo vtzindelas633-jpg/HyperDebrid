@@ -34,7 +34,7 @@ services:
       UPLOAD_KB: ${UPLOAD_KB:-1024}
       START_TIMEOUT: ${START_TIMEOUT:-75}
       METADATA_TIMEOUT: ${METADATA_TIMEOUT:-60}
-      ARCHIVE_ITEMS: ${ARCHIVE_ITEMS-tt1254207=big_buck_bunny_1080p_stereo tt1727587=sintel_202604 tt2285752=Tears-of-Steel tt0807840=elephants_dream.2006en1920x1080.10bit.flac.5.1}
+      ARCHIVE_ITEMS: ${ARCHIVE_ITEMS-tt1254207=big_buck_bunny_1080p_stereo tt1727587=sintel_202604 tt2285752=tears-of-steel_202610 tt0807840=elephants_dream.2006en1920x1080.10bit.flac.5.1}
       READ_TIMEOUT: ${READ_TIMEOUT:-60}
       STALL_SECONDS: ${STALL_SECONDS:-90}
       RESERVE_MB: ${RESERVE_MB:-1024}

@@ -16,7 +16,7 @@ import libtorrent as lt
 
 MIB = 1024**2
 ITEM = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,160}")
-DEFAULT_ARCHIVE = "tt1254207=big_buck_bunny_1080p_stereo tt1727587=sintel_202604 tt2285752=Tears-of-Steel tt0807840=elephants_dream.2006en1920x1080.10bit.flac.5.1"
+DEFAULT_ARCHIVE = "tt1254207=big_buck_bunny_1080p_stereo tt1727587=sintel_202604 tt2285752=tears-of-steel_202610 tt0807840=elephants_dream.2006en1920x1080.10bit.flac.5.1"
 # Only exact endpoints from this list may be learned from an untrusted release.
 PUBLIC_TRACKERS = frozenset(
     (

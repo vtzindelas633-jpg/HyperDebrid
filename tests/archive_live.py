@@ -74,7 +74,7 @@ def verify(root):
         again = client.get(url, headers={"Range": "bytes=0-65535"})
         assert again.status_code == 206 and again.content == result.content[:65536]
         print(
-            mid, dimensions[mid], "24 quadros 1080p decodificados e seeks verificados"
+            mid, dimensions[mid], "24 quadros Full HD decodificados e seeks verificados"
         )
         if mid == "tt1254207" and os.getenv("FULL_MOVIE") == "1":
             digest = hashlib.sha1(usedforsecurity=False)

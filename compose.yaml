@@ -1,7 +1,7 @@
 services:
   hyperdebrid:
     build: .
-    image: hyperdebrid:2.2.0
+    image: hyperdebrid:2.2.1
     init: true
     restart: unless-stopped
     read_only: true

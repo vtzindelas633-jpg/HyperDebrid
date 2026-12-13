@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -181,6 +182,7 @@ def tier(row, job):
         return 4
     if (
         job
+        and job.archive
         and job.web_bytes
         and job.web_last
         and time.monotonic() - job.web_last < 90
@@ -194,7 +196,7 @@ def tier(row, job):
     return 0
 
 
-def score(row, profile, job, history, latency=None):
+def score(row, profile, job, history, latency=None, perf=None):
     seeds = row["seeds"] or 0
     size = row["size"] / GiB
     # Throughput relative to size, using a seed-count heuristic only without measurements.
@@ -204,6 +206,7 @@ def score(row, profile, job, history, latency=None):
     compatible = "H.264" in row["tags"] and row["res"] == 1080
     return (
         1000 * tier(row, job)
+        + (min(40, perf[0] / 131072) + 25 / (1 + perf[1] / 1000) if perf else 0)
         + min(90, 12 * (job.peers if job else 0))
         + (40 / (1 + latency / 1000) if latency is not None else 0)
         + (12 if row.get("archive") else 0)
@@ -231,6 +234,14 @@ class Search:
         self.limit = asyncio.Semaphore(6)
         self.cache = OrderedDict()
         self.pending = {}
+        self.ready = {}
+        self.cooldown = {}
+        state.sql(
+            "CREATE TABLE IF NOT EXISTS search_scope(mid TEXT PRIMARY KEY, fingerprint TEXT)"
+        )
+        state.sql(
+            "CREATE TABLE IF NOT EXISTS source_perf(hash TEXT PRIMARY KEY, rate REAL, meta_ms REAL, stamp INTEGER)"
+        )
         self.status = {}
         self.catalog = Catalog(state, self.client)
         self.reports = OrderedDict()
@@ -243,6 +254,12 @@ class Search:
     async def query(self, index, kind, mid):
         start = time.monotonic()
         url = self.s.providers[index]
+        count, until = self.cooldown.get(index, (0, 0))
+        if until > start:
+            self.status[index] = dict(
+                ok=False, error="Em pausa após falhas", ts=int(time.time())
+            )
+            return []
         async with self.limit:
             for attempt in range(3):
                 try:
@@ -264,6 +281,7 @@ class Search:
                             rows = json.loads(body)["streams"]
                             if not isinstance(rows, list):
                                 raise ValueError
+                    self.cooldown.pop(index, None)
                     self.status[index] = dict(
                         ok=True,
                         ms=round((time.monotonic() - start) * 1000),
@@ -279,39 +297,81 @@ class Search:
                     TypeError,
                 ) as exc:
                     problem = failure(exc)
+                    if isinstance(
+                        exc, httpx.HTTPStatusError
+                    ) and exc.response.status_code in (401, 403, 404, 429, 503):
+                        break
                     if attempt < 2:
                         await asyncio.sleep(0.15 * 2**attempt)
+        self.cooldown[index] = (
+            count + 1,
+            time.monotonic() + (min(120, 10 * 2 ** min(count, 4)) if count else 0),
+        )
         self.status[index] = dict(ok=False, error=problem, ts=int(time.time()))
         self.s.event(f"Comet {index + 1} indisponível")
         return []
 
+    def scope(self):
+        src = self.engine.sources
+        params = [
+            self.s.providers,
+            self.s.options["enabled"],
+            self.catalog.selected,
+            self.catalog.links,
+            self.catalog.urls,
+            src.archives,
+            src.local,
+            src.unmapped,
+        ]
+        return hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()
+
     async def fetch(self, kind, mid):
-        episode = [int(x) for x in mid.split(":")[1:]]
         errors = {}
-        sources = self.engine.sources
-        indexes = [i for i in self.s.options["enabled"] if i < len(self.s.providers)]
-        local, extras, *providers = await asyncio.gather(
-            sources.catalog(mid),
-            self.catalog.supplement(kind, mid, sources, errors),
-            *(self.query(i, kind, mid) for i in indexes),
-        )
-        groups = {
-            "Catálogo autorizado": local,
-            **{
-                f"Comet {i + 1}": group
-                for i, group in zip(indexes, providers, strict=True)
-            },
-            **extras,
-        }
-        if mid in sources.errors:
-            errors["Archive"] = sources.errors.pop(mid)
-        for i in indexes:
-            if self.status[i].get("count", 0) > 500:
-                errors[f"Comet {i + 1}"] = (
-                    f"Limite de 500 • {self.status[i]['count'] - 500} excedentes"
+        src = self.engine.sources
+        groups = {}
+        ready = self.ready[mid]
+
+        def publish(data):
+            groups.update(data)
+            if ready.is_set() or not any(data.values()):
+                return
+            self.merge(mid, groups, errors, False)
+            if self.evaluate(mid):
+                ready.set()
+
+        async def run(label, work, index=None):
+            try:
+                rows = await work
+                if index is not None:
+                    status = self.status[index]
+                    if not status["ok"]:
+                        errors[label] = status["error"]
+                    elif status.get("count", 0) > 500:
+                        errors[label] = "Limite de 500"
+                if label == "Catálogo autorizado" and mid in src.errors:
+                    errors["Archive"] = src.errors.pop(mid)
+                publish({label: rows} if label else rows)
+            except Exception as exc:
+                errors[label or "Busca complementar"] = type(exc).__name__
+
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(run("Catálogo autorizado", src.catalog(mid)))
+                tasks.create_task(
+                    run("", self.catalog.supplement(kind, mid, src, errors, publish))
                 )
-            if not self.status[i]["ok"]:
-                errors[f"Comet {i + 1}"] = self.status[i]["error"]
+                for i in self.s.options["enabled"]:
+                    if i < len(self.s.providers):
+                        tasks.create_task(
+                            run(f"Comet {i + 1}", self.query(i, kind, mid), i)
+                        )
+            self.merge(mid, groups, errors, True)
+        finally:
+            ready.set()
+
+    def merge(self, mid, groups, errors, final):
+        episode = [int(x) for x in mid.split(":")[1:]]
+        sources = self.engine.sources
         unique = {}
         drops = []
         resolved = {}
@@ -412,7 +472,10 @@ class Search:
         for row in ordered[150:]:
             drops.append([row["provider"], row["number"], "Limite de 150 candidatos"])
         rows = ordered[:150]
-        if rows:
+        if rows and final:
+            self.s.sql(
+                "INSERT OR REPLACE INTO search_scope VALUES(?,?)", (mid, self.scope())
+            )
             self.s.sql(
                 "INSERT OR REPLACE INTO hyper_cache VALUES(?,?,?)",
                 (mid, int(time.time()), json.dumps(rows)),
@@ -420,11 +483,20 @@ class Search:
             self.s.sql(
                 "DELETE FROM hyper_cache WHERE mid IN (SELECT mid FROM hyper_cache ORDER BY created DESC LIMIT -1 OFFSET 128)"
             )
+        if final:
+            self.s.sql(
+                "DELETE FROM source_perf WHERE stamp<?", (int(time.time()) - 7 * 86400,)
+            )
+            self.s.sql(
+                "DELETE FROM search_scope WHERE mid NOT IN (SELECT mid FROM hyper_cache)"
+            )
+            if not rows and not errors:
+                self.s.sql("DELETE FROM hyper_cache WHERE mid=?", (mid,))
         self.reports[mid] = dict(
             id=mid,
             ts=int(time.time()),
             counts={k: len(v) for k, v in groups.items()},
-            errors=errors,
+            errors=dict(errors),
             drops=drops,
         )
         self.reports.move_to_end(mid)
@@ -533,16 +605,68 @@ class Search:
     async def load(self, kind, mid, force=False):
         now = time.monotonic()
         existing = self.cache.get(mid)
-        if force or not existing or existing[0] < now:
-            if mid not in self.pending:
-                self.pending[mid] = asyncio.create_task(self.fetch(kind, mid))
-                self.pending[mid].add_done_callback(
-                    lambda _: self.pending.pop(mid, None)
+        if not force and not existing:
+            saved = self.s.sql(
+                "SELECT created,rows FROM hyper_cache JOIN search_scope USING(mid) WHERE mid=? AND fingerprint=?",
+                (mid, self.scope()),
+            ).fetchone()
+            if saved:
+                remaining = self.s.options["ttl"] - (time.time() - saved[0])
+                if remaining >= -30:
+                    rows = [
+                        r
+                        for r in json.loads(saved[1])
+                        if not r.get("archive")
+                        or r["hash"] in self.engine.sources.entries
+                        or cached_file(self.engine.jobs.get(r["hash"]), r)
+                    ]
+                    if rows:
+                        existing = (now + remaining, rows)
+                        self.cache[mid] = existing
+                        self.reports[mid] = dict(
+                            id=mid,
+                            counts={"Cache persistente": len(rows)},
+                            drops=[],
+                            errors={},
+                            ts=saved[0],
+                        )
+                        if len(self.cache) > self.capacity:
+                            expired, _ = self.cache.popitem(last=False)
+                            self.reports.pop(expired, None)
+        if not force and existing and existing[0] > now:
+            self.cache.move_to_end(mid)
+            return
+        if mid not in self.pending:
+            if len(self.pending) >= (4 if self.engine.scout_limit == 1 else 12):
+                if existing:
+                    return
+                raise HTTPException(
+                    503, "Buscas simultâneas em excesso", headers={"Retry-After": "2"}
                 )
-            if force or not existing or not existing[1] or existing[0] + 30 < now:
-                await asyncio.shield(self.pending[mid])
-            elif mid in self.cache:
-                self.cache.move_to_end(mid)
+            self.ready[mid] = asyncio.Event()
+            self.pending[mid] = asyncio.create_task(self.fetch(kind, mid))
+
+            def done(task):
+                self.pending.pop(mid, None)
+                self.ready.pop(mid, None)
+                if not task.cancelled() and task.exception():
+                    self.s.event("Busca • " + type(task.exception()).__name__)
+
+            self.pending[mid].add_done_callback(done)
+        if force:
+            await asyncio.shield(self.pending[mid])
+        elif not existing or not existing[1] or existing[0] + 30 < now:
+            # Wait for usable results only. The shared task incorporates late replies.
+            try:
+                async with asyncio.timeout(min(5, self.s.options["timeout"])):
+                    await self.ready[mid].wait()
+            except TimeoutError:
+                self.s.event("Busca continua em segundo plano")
+            if mid in self.pending and mid in self.cache:
+                await asyncio.wait(
+                    [self.pending[mid]],
+                    timeout=0.05 if len(self.cache[mid][1]) >= 3 else 0.18,
+                )
 
     async def streams(self, kind, mid, user):
         await self.load(kind, mid)
@@ -552,6 +676,13 @@ class Search:
             )
         )
         jobs = self.engine.jobs
+        perf = {
+            h: (r, m)
+            for h, r, m in self.s.sql(
+                "SELECT hash,rate,meta_ms FROM source_perf WHERE stamp>?",
+                (int(time.time()) - 7 * 86400,),
+            )
+        }
         latency = dict(self.s.sql("SELECT hash,ms FROM response_time"))
         codecs = {
             (key, idx): codec
@@ -572,6 +703,7 @@ class Search:
                 jobs.get(row["hash"]),
                 history,
                 latency.get(row["hash"]),
+                perf.get(row["hash"]),
             ),
             reverse=True,
         )[:24]

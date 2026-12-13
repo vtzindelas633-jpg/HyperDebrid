@@ -3,12 +3,12 @@
 set -euo pipefail
 umask 077
 cd "$(git rev-parse --show-toplevel)"
-tag=v2.2.0
+tag=v2.2.1
 previous=$(git rev-parse HEAD)
 # Accept the existing PRoot UDP binding fix only on the released base.
 local_dht=0
 if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
-    if [[ $(git diff --name-only HEAD) == hyper/engine.py && 0d015f7aec808b94621164713f37a4d168e3e100 == "$previous" ]] &&
+    if [[ $(git diff --name-only HEAD) == hyper/engine.py && ( 0d015f7aec808b94621164713f37a4d168e3e100 == "$previous" || 012d9949aaaabe76c01392cc50f236ce45c6645c == "$previous" ) ]] &&
        git diff --quiet --cached &&
        grep -q '6882' hyper/engine.py &&
        grep -Eq 'SOCK_DGRAM|lan_address' hyper/engine.py &&
@@ -54,7 +54,7 @@ fi
 git bundle create "$dir/source.bundle" HEAD
 git bundle verify "$dir/source.bundle"
 # Cold copy including SQLite WAL, secrets, torrent metadata and configuration.
-if [[ -d data ]]; then tar --exclude=data/files -cf "$dir/data.tar" data; fi
+if [[ -d data ]]; then tar --exclude=data/files --exclude=data/silo/server -cf "$dir/data.tar" data; fi
 if [[ -f .env ]]; then cp -p .env "$dir/"; fi
 for folder in "$HOME/.acme.sh" "$HOME/.config/Jackett"; do
     if [[ -d $folder ]]; then cp -a "$folder" "$dir/"; fi

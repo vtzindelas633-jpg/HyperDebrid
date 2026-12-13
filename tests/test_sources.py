@@ -184,6 +184,7 @@ def test_tiers():
     job = SimpleNamespace(
         state="downloading",
         complete=set(),
+        archive="item",
         web_bytes=0,
         web_rate=0,
         web_last=0,

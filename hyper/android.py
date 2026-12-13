@@ -85,6 +85,7 @@ def commands(cfg, ip):
             if key in cfg:
                 hd[key] = cfg[key]
     for name in (
+        "SILO_ENABLED",
         "TITLE_URLS",
         "WIKIDATA_TITLES",
         "TRACKERS",

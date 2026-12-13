@@ -17,6 +17,7 @@ from fastapi import HTTPException
 
 from .cloud import capacity, connection_budget, lan_address, resources, temperature
 from .matching import select
+from .silo import Silo
 from .sources import MIB, Sources, tracker_hints
 from .state import GiB
 
@@ -34,6 +35,24 @@ def infohash(value):
         except (RuntimeError, ValueError):
             pass
     raise HTTPException(400, "Informe um magnet BTIH válido")
+
+
+DENIED = (
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.0.0.0/24",
+    "192.0.2.0/24",
+    "192.168.0.0/16",
+    "198.18.0.0/15",
+    "198.51.100.0/24",
+    "203.0.113.0/24",
+    "224.0.0.0/3",
+    "::/0",
+)
 
 
 def interface():
@@ -66,22 +85,7 @@ def public_session():
         )
     )
     deny = lt.ip_filter()
-    for block in (
-        "0.0.0.0/8",
-        "10.0.0.0/8",
-        "100.64.0.0/10",
-        "127.0.0.0/8",
-        "169.254.0.0/16",
-        "172.16.0.0/12",
-        "192.0.0.0/24",
-        "192.0.2.0/24",
-        "192.168.0.0/16",
-        "198.18.0.0/15",
-        "198.51.100.0/24",
-        "203.0.113.0/24",
-        "224.0.0.0/3",
-        "::/0",
-    ):
+    for block in DENIED:
         net = ipaddress.ip_network(block)
         deny.add_rule(str(net.network_address), str(net.broadcast_address), 1)
     session.set_ip_filter(deny)
@@ -132,6 +136,8 @@ class Job:
     last_seek: float = 0
     requested: int | None = None
     archive: str = ""
+    silo: bool = False
+    idle_since: float = 0
     announced: float = 0
     diag: dict = field(
         default_factory=lambda: dict(
@@ -199,6 +205,7 @@ class Engine:
         )
         self.jobs = {}
         self.sources = Sources(state)
+        self.silo = Silo(state, DENIED)
         self.dht_nodes = None
         self.dht_sample = 0
         self.wake = asyncio.Event()
@@ -436,6 +443,7 @@ class Engine:
         self.s.sql("DELETE FROM response_time WHERE hash=?", (key,))
         self.s.sql("DELETE FROM media_probe WHERE hash=?", (key,))
         self.s.sql("DELETE FROM selections WHERE hash=?", (key,))
+        self.silo.release(job)
         self.session.remove_torrent(
             job.handle, 0 if keep_files else lt.options_t.delete_files
         )
@@ -566,12 +574,35 @@ class Engine:
         self.s.sql("UPDATE jobs SET info=? WHERE hash=?", (ti.info_section(), j.key))
         if j.targets:
             self.priorities(j)
-        j.handle.unset_flags(lt.torrent_flags.upload_mode)
+        j.silo = self.scout_limit > 1 and self.silo.claim(j)
+        if j.silo:
+            j.diag["engine"] = "Silo.3"
+        else:
+            j.handle.unset_flags(lt.torrent_flags.upload_mode)
 
     async def fetch_web(self, j, first, last):
         start = time.monotonic()
         try:
-            await self.sources.pieces(j, first, last)
+            if j.silo:
+                try:
+                    await self.silo.pieces(self.sources, j, first, last)
+                except (
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    httpx.HTTPError,
+                    AttributeError,
+                ) as exc:
+                    self.silo.release(j, True)
+                    j.diag.update(engine="libtorrent", silo_error=type(exc).__name__)
+                    self.s.event("Silo • contingência • " + type(exc).__name__)
+                    j.handle.unset_flags(lt.torrent_flags.upload_mode)
+                    j.handle.force_reannounce()
+                    return
+            else:
+                await self.sources.pieces(j, first, last)
             j.web_last = time.monotonic()
             j.web_rate = int(
                 (min(j.total, (last + 1) * j.piece) - first * j.piece)
@@ -594,7 +625,7 @@ class Engine:
             self.s.event("Web seed • " + j.diag["web"])
 
     def pump(self, j, now):
-        if not j.archive or now < j.web_retry or j.piece > 8 * MIB:
+        if not (j.archive or j.silo) or now < j.web_retry or j.piece > 8 * MIB:
             return
         if j.web_task:
             if (
@@ -731,6 +762,7 @@ class Engine:
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
+        await self.silo.close()
         await self.sources.client.aclose()
 
     def reconnect(self, now):
@@ -768,6 +800,9 @@ class Engine:
             return
         if j.web_task:
             j.web_task.cancel()
+        if j.silo:
+            self.silo.release(j)
+            j.handle.unset_flags(lt.torrent_flags.upload_mode)
         j.handle.pause()
         j.scouting = False
         j.state = "standby"
@@ -827,6 +862,20 @@ class Engine:
                 if now - j.announced >= 30
                 else j.diag.get("trackers", 0),
             )
+            if j.silo and not j.readers and not j.idle_since:
+                j.idle_since = now
+            if j.readers:
+                j.idle_since = 0
+            if j.silo and (
+                (not j.readers and now - j.idle_since > 4)
+                or j.state == "failed"
+                or st.is_finished
+                or self.scout_limit < 2
+            ):
+                if j.web_task:
+                    j.web_task.cancel()
+                self.silo.release(j)
+                h.unset_flags(lt.torrent_flags.upload_mode)
             if j.done != st.total_done:
                 j.done = st.total_done
                 j.changed = now
@@ -928,7 +977,7 @@ class Engine:
                 j.retry = now + min(900, 5 * 2 ** min(j.attempts, 8))
                 continue
             j.state = "downloading" if j.files else "processing"
-            if j.files:
+            if j.files and (not j.silo or j.readers):
                 self.pump(j, now)
             slots -= 1
         # A waiting reader can replace an idle preparation without waiting for its full timeout.

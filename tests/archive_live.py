@@ -60,9 +60,10 @@ def verify(root):
         ).json()["key"]
         search = time.perf_counter()
         rows = client.get(f"/addon/{key}/stream/movie/{mid}.json").json()["streams"]
+        cold = time.perf_counter() - search
         assert rows, "Metadados do Archive indisponíveis"
         url = rows[0]["url"]
-        elapsed = time.perf_counter() - search
+        elapsed = cold
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -121,6 +122,9 @@ def verify(root):
             finally:
                 server.should_exit = True
                 task.result(10)
+        hot = time.perf_counter()
+        assert client.get(f"/addon/{key}/stream/movie/{mid}.json").json()["streams"]
+        print("HOT", mid, round(time.perf_counter() - hot, 4))
         video = root / "first.mp4"
         result = client.get(url, headers={"Range": "bytes=0-4194303"})
         status = client.get("/admin/status", headers=admin).json()

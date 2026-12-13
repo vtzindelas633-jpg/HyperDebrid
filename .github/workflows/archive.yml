@@ -31,9 +31,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: 0d015f7aec808b94621164713f37a4d168e3e100
+          ref: 012d9949aaaabe76c01392cc50f236ce45c6645c
           path: baseline
-      - name: Medir início com v2.1.0
+      - name: Medir início com v2.2.0
         run: FULL_MOVIE=0 PYTHONPATH=baseline python -u tests/archive_live.py
       - name: Validar início e reprodução na revisão atual
         if: always()

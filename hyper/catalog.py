@@ -104,6 +104,7 @@ class Catalog:
         self.links = {}
         self.defaults = {}
         self.inventory = {}
+        self.cooldown = {}
         self.urls = [
             endpoint(x.strip())
             for x in os.getenv("TITLE_URLS", "https://v3-cinemeta.strem.io").split(",")
@@ -219,7 +220,7 @@ class Catalog:
                         "https://query.wikidata.org/sparql",
                         {"query": query, "format": "json"},
                         {
-                            "User-Agent": "HyperDebrid/2.1 (https://github.com/vtzindelas633-jpg/HyperDebrid)"
+                            "User-Agent": "HyperDebrid/2.2.1 (https://github.com/vtzindelas633-jpg/HyperDebrid)"
                         },
                     )
                     bindings = data["results"]["bindings"]
@@ -269,7 +270,7 @@ class Catalog:
             raise ValueError
         return rows
 
-    async def supplement(self, kind, mid, sources, errors):
+    async def supplement(self, kind, mid, sources, errors, publish=None):
         providers = {k: v for k, v in self.selected.items() if v and k in self.links}
         if not providers and not sources.unmapped:
             return {}
@@ -278,8 +279,27 @@ class Catalog:
         async def lookup(name, query, index):
             label = f"{name} • consulta {index}"
             try:
+                count, until = self.cooldown.get(name, (0, 0))
+                if time.monotonic() < until:
+                    errors[label] = "Em pausa após falhas"
+                    return
                 groups[label] = await self.direct(name, query, providers[name])
+                self.cooldown.pop(name, None)
+                if publish:
+                    matched = [
+                        dict(x, _match=True)
+                        for x in groups[label][:500]
+                        if isinstance(x, dict) and identity(x, mid, names, year)
+                    ]
+                    if matched:
+                        publish({label: matched})
             except ERRORS as exc:
+                count = self.cooldown.get(name, (0, 0))[0] + 1
+                self.cooldown[name] = (
+                    count,
+                    time.monotonic()
+                    + (min(120, 5 * 2 ** min(count, 4)) if count >= 3 else 0),
+                )
                 errors[label] = failure(exc)
 
         names, year = [], ""

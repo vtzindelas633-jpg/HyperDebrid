@@ -134,6 +134,8 @@ def create(session_factory=None):
             yield
         finally:
             runner.cancel()
+            for pending in search.pending.values():
+                pending.cancel()
             await asyncio.gather(
                 runner, *search.pending.values(), return_exceptions=True
             )
@@ -292,7 +294,7 @@ def create(session_factory=None):
         return dict(
             id="org.hyperdebrid.personal",
             name="HyperDebrid",
-            version="2.2.0",
+            version="2.2.1",
             description="Filmes e séries de fontes autorizadas • 1080p",
             resources=["stream"],
             types=["movie", "series"],
@@ -328,6 +330,7 @@ def create(session_factory=None):
         for k in keys:
             e.remove(k)
         search.cache.clear()
+        s.sql("DELETE FROM search_scope")
         s.event(f"Cache limpo • {len(keys)} torrents removidos")
         return {"removed": len(keys)}
 
@@ -342,6 +345,11 @@ def create(session_factory=None):
                 reconnects=e.rebinds,
                 listening=e.session.is_listening(),
                 port=e.session.listen_port(),
+            ),
+            silo=dict(
+                enabled=e.silo.enabled,
+                active=bool(e.silo.key),
+                failures=e.silo.failures,
             ),
             cpu=e.cpu,
             cloud=await cloud.status(),
@@ -429,6 +437,7 @@ def create(session_factory=None):
         cat.selected = body.selected
         e.sources.configure(body.archive)
         search.cache.clear()
+        s.sql("DELETE FROM search_scope")
         return dict(ok=True)
 
     @app.get("/admin/search", dependencies=[Depends(admin)])
@@ -452,6 +461,7 @@ def create(session_factory=None):
         s.options = body.model_dump()
         s.sql("INSERT OR REPLACE INTO settings VALUES(1,?)", (json.dumps(s.options),))
         search.cache.clear()
+        s.sql("DELETE FROM search_scope")
         s.event("Configuração atualizada")
         return dict(ok=True)
 

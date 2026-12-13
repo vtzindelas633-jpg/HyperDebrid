@@ -87,11 +87,11 @@ async def buffer(job, file, pos, count, lookahead):
     if job.state == "cached":
         return
     for index in range(first, min(ahead + 1, first + 128)):
-        if not job.handle.have_piece(index):
+        if not job.silo and not job.handle.have_piece(index):
             job.handle.set_piece_deadline(index, 100 * (index - first))
     for index in range(first, last + 1):
         while not job.handle.have_piece(index):
-            if job.archive:
+            if job.archive or job.silo:
                 job.requested = index
             if job.state == "failed":
                 raise ValueError
@@ -271,6 +271,8 @@ class HyperStream:
         held.append(j)
         j.readers += 1
         phase = "metadados"
+        started = time.monotonic()
+        cold = not j.files
         try:
             async with asyncio.timeout(
                 min(
@@ -284,6 +286,8 @@ class HyperStream:
                     if j.state == "failed":
                         raise ValueError
                     await asyncio.sleep(0.035)
+            if cold:
+                j.diag["metadata_ms"] = round(1000 * (time.monotonic() - started), 1)
             phase = "buffer"
             f = select(j.files, choice)
             self.engine.focus(j, f)
@@ -578,6 +582,21 @@ class HyperStream:
             j.playing -= 1
             self.engine.wake.set()
             self.slots.release()
+            if (
+                not stats["failed"]
+                and stats["bytes"]
+                and j.diag.get("metadata_ms") is not None
+                and (j.web_rate or j.speed)
+            ):
+                self.s.sql(
+                    "INSERT INTO source_perf VALUES(?,?,?,?) ON CONFLICT(hash) DO UPDATE SET rate=0.7*rate+0.3*excluded.rate,meta_ms=0.7*meta_ms+0.3*excluded.meta_ms,stamp=excluded.stamp",
+                    (
+                        j.key,
+                        j.web_rate + j.speed,
+                        j.diag["metadata_ms"],
+                        int(time.time()),
+                    ),
+                )
             self.record(uid, f["name"], j, stats["bytes"], stats["failed"])
 
         response = MediaResponse(chunks(), status_code=status, headers=headers)

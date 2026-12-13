@@ -47,8 +47,8 @@ renew_certificate() {
 }
 
 host_loop() {
-    local child='' renewal=''
-    trap 'if [[ $child ]]; then kill "$child" 2>/dev/null || true; fi; exit 0' TERM INT
+    local child='' renewal='' silo='' starts=0 next=0
+    trap 'if [[ $silo ]]; then kill "$silo" 2>/dev/null || true; wait "$silo" || true; fi; if [[ $child ]]; then kill "$child" 2>/dev/null || true; fi; exit 0' TERM INT
     while kill -0 "$$" 2>/dev/null; do
         if [[ -f data/restart-jackett && -f data/host-jackett ]]; then
             rm -f data/restart-jackett
@@ -66,7 +66,20 @@ host_loop() {
             ) &
             renewal=$!
         fi
-        sleep 3
+        if [[ -f data/silo/request && -x data/silo/server && $SECONDS -ge $next ]] && ! kill -0 "${silo:-absent}" 2>/dev/null; then
+            if (( starts>=4 )); then
+                next=$((SECONDS+90))
+                starts=0
+            else
+                bash scripts/silo.sh serve &
+                silo=$!
+                starts=$((starts+1))
+                next=$((SECONDS+2))
+            fi
+        elif [[ ! -f data/silo/request ]]; then
+            starts=0
+        fi
+        if [[ -f data/silo/request ]]; then sleep 1; else sleep 3; fi
     done
     if [[ $child ]]; then kill "$child" 2>/dev/null || true; fi
 }

@@ -334,7 +334,7 @@ class Sources:
             for i, name, size in self.entries[k].videos
         ]
 
-    async def pieces(self, j, first, last):
+    async def pieces(self, j, first, last, reader=None):
         # A piece can straddle multiple files. Always hash the entire piece.
         a = first * j.piece
         b = min((last + 1) * j.piece, getattr(j, "total", 0) or j.size)
@@ -366,6 +366,9 @@ class Sources:
             start = max(a, f["offset"]) - f["offset"]
             end = min(b, f["offset"] + f["size"]) - f["offset"]
             if start < end:
-                await self.get(f["path"], start, end - 1, f["size"], consume)
+                if reader:
+                    await reader(f, start, end - 1, consume)
+                else:
+                    await self.get(f["path"], start, end - 1, f["size"], consume)
         if data or index != last + 1:
             raise ValueError("Peça incompleta")

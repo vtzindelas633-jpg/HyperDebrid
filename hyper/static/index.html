@@ -19,7 +19,7 @@
 <button class="primary" id="submit">Entrar <span>→</span></button>
 <a id="switch" href="/configure">Configurar o Stremio →</a>
 </form>
-<footer>Maximum Speed. Maximum Stability. <b>v1.2.0</b></footer>
+<footer>Maximum Speed. Maximum Stability. <b>v2.0.0</b></footer>
 </div>
 </section>
 <div id="dashboard" hidden>
@@ -35,7 +35,7 @@
 <div class="bottom"><a class="primary" href="/configure">Instalar no Stremio →</a><button id="logout">Sair do painel</button></div>
 </aside>
 <main>
-<header><div><small>HYPERCLOUD CONTROL CENTER &nbsp; / &nbsp; V1.2.0</small><h1 id="title">Visão geral</h1></div><span id="live">Conectando</span></header>
+<header><div><small>HYPERCLOUD CONTROL CENTER &nbsp; / &nbsp; V2.0.0</small><h1 id="title">Visão geral</h1></div><span id="live">Conectando</span></header>
 <section id="overview">
 <article class="hub">
 <div class="bar"><div><small id="mode"></small><h2 id="server">HyperDebrid</h2></div>
@@ -56,7 +56,15 @@
 <form id="newKey"><label>Nome<input name="name" maxlength="60" placeholder="Ex. TV da sala" required></label>
 <label>Perfil de reprodução<select name="profile"><option value="h264">Smart TV • Priorizar H.264</option><option value="universal">Todos os formatos 1080p</option></select></label>
 <button class="primary">Criar chave</button></form></article><article><h2>Chaves ativas</h2><div id="users"></div></article></section>
-<section id="config" hidden><article><h2>Armazenamento adaptativo</h2><p id="budget"></p><button id="purge">Limpar arquivos em cache</button></article><form id="settings">
+<section id="config" hidden>
+<article class="hub"><small>HYPERSEARCH</small><h2>Configurar fontes autorizadas</h2>
+<p>1. Confira as conexões de Jackett e Prowlarr. As chaves ficam no servidor.</p>
+<button id="discover" class="primary">Verificar indexadores</button>
+<form id="sources" hidden><p>2. Selecione os indexadores autorizados para a busca complementar. As consultas do Comet continuam independentes.</p>
+<div id="indexes"></div>
+<label>3. Itens públicos do Internet Archive (opcional)<input id="archive" maxlength="4096" placeholder="tt1254207=big_buck_bunny_1080p_stereo"></label>
+<p>Separe os pares com espaços. As fontes do ambiente serão mantidas. Use somente obras autorizadas.</p>
+<button class="primary">Salvar fontes</button></form></article><article><h2>Armazenamento adaptativo</h2><p id="budget"></p><button id="purge">Limpar arquivos em cache</button></article><form id="settings">
 <article><h2>Cache de mídia</h2><p>Reduzir a cota ou a retenção pode excluir arquivos antigos automaticamente.</p><div class="split">
 <label>Limite em GiB<input type="number" name="quota" min="1" max="100000" required></label>
 <label>Retenção em dias<input type="number" name="days" min="1" max="365" required></label></div></article>
@@ -64,7 +72,15 @@
 <div class="split"><label>Cache de resultados (s)<input type="number" name="ttl" min="5" max="3600" required></label>
 <label>Tempo de busca (s)<input type="number" name="timeout" min="3" max="90" required></label></div></article>
 <button class="primary">Salvar alterações</button></form></section>
-<section id="logs" hidden><article><h2>Rede BitTorrent</h2><div id="network"></div><p>Uma resposta do tracker não garante peers disponíveis. Zero nós DHT pode indicar inicialização ou bloqueio de UDP.</p></article><article><h2>Diagnóstico dos torrents</h2><div id="libtorrent"></div></article><article><h2>Última consulta por provedor</h2><div id="health"></div></article><article><h2>Eventos desta sessão do servidor</h2><div id="events"></div></article></section>
+<section id="logs" hidden>
+<article class="hub"><small>HYPERSEARCH</small><h2>Por que não apareceu um player?</h2>
+<p id="lastSearch">Aguardando consulta no Stremio.</p>
+<form id="inspect"><label>IMDb do filme ou da série com temporada e episódio<input name="mid" maxlength="24" placeholder="tt1254207 ou tt1234567:1:2" required></label>
+<button class="primary">Testar busca</button></form>
+<button id="recent">Abrir último relatório</button></article>
+<article id="report" hidden><h2 id="searchTitle"></h2><p id="explain"></p><div id="providersReport"></div>
+<details open><summary>Fontes aceitas</summary><div id="candidates"></div></details>
+<details><summary>Descartes por resultado</summary><div id="rejected"></div></details></article><article><h2>Rede BitTorrent</h2><div id="network"></div><p>Uma resposta do tracker não garante peers disponíveis. Zero nós DHT pode indicar inicialização ou bloqueio de UDP.</p></article><article><h2>Diagnóstico dos torrents</h2><div id="libtorrent"></div></article><article><h2>Última consulta por provedor</h2><div id="health"></div></article><article><h2>Eventos desta sessão do servidor</h2><div id="events"></div></article></section>
 </main></div>
 <dialog id="install"><button id="close" aria-label="Fechar">×</button><h2>Instalar no Stremio</h2>
 <p>Guarde a chave em um local seguro. Quem tiver o link poderá usar seu servidor.</p>

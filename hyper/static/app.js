@@ -103,7 +103,7 @@ function action(parent,label,path){
     try{await api(path,'DELETE');await refresh()}catch(e){toast(e.message)}
   }
 }
-const states={cached:'Em cache',processing:'Metadados',queued:'Na fila',downloading:'Baixando',failed:'Falha'}
+const states={partial:'Episódios em cache',cached:'Em cache',processing:'Metadados',queued:'Na fila',downloading:'Baixando',failed:'Falha'}
 function job(p,j){
   const r=row(p,j.name,[states[j.status],j.reason,j.size?bytes(j.bytes)+' de '+bytes(j.size):'',j.speed?bytes(j.speed)+'/s':''].filter(Boolean).join(' • '))
   if(j.size && j.status!=='cached')el('progress',null,r.firstChild).value=j.bytes/j.size
@@ -126,6 +126,8 @@ $('purge').onclick=async()=>{
   }catch(e){toast(e.message)}
 }
 function render(data){
+  const last=data.last_search
+  if(last)$('lastSearch').textContent=last.id+' • '+last.raw+' brutos • '+last.shown+' exibidos • '+last.dropped+' descartados • '+last.errors+' falhas'
   const cloud=data.cloud
   $('server').textContent='HyperDebrid '+(cloud.enabled?'ligado':'desligado')
   $('mode').textContent=cloud.platform+' / 1080p'
@@ -140,12 +142,12 @@ function render(data){
   const sum=k=>data.jobs.reduce((a,j)=>a+j[k],0)
   const down=sum('speed'),up=sum('upload')
   const active=data.jobs.filter(j=>['processing','downloading'].includes(j.status))
-  const cached=data.jobs.filter(j=>j.status==='cached')
+  const cached=data.jobs.filter(j=>['cached','partial'].includes(j.status))
   samples=samples.filter(s=>s.t>Date.now()-120000)
   samples.push({t:Date.now(),down,up})
   $('live').textContent='Conectado';$('live').className='ok'
   $('stats').replaceChildren()
-  for(const [text,value,unit,icon] of [['Download',bytes(down),'/s','↓'],['Upload',bytes(up),'/s','↑'],['Downloads ativos',active.length,'','↓'],['Arquivos em cache',cached.reduce((n,j)=>n+j.files.length,0),'','≡']]){
+  for(const [text,value,unit,icon] of [['Download',bytes(down),'/s','↓'],['Upload',bytes(up),'/s','↑'],['Downloads ativos',active.length,'','↓'],['Arquivos em cache',cached.reduce((n,j)=>n+(j.status==='partial'?j.verified_files.length:j.files.length),0),'','≡']]){
     const card=el('article',null,$('stats'))
     el('b',icon,el('div',text,card,'line'))
     el('strong',value,card);el('em',unit,card)
@@ -257,3 +259,80 @@ $('login').onsubmit=async e=>{
 }
 window.onresize=()=>{if(!$('gate').hidden)waves();else chart()}
 waves()
+$('discover').onclick=async()=>{
+  const button=$('discover')
+  button.disabled=true
+  try{
+    const d=await api('/admin/providers')
+    const panel=$('indexes')
+    panel.replaceChildren()
+    row(panel,'Biblioteca local',d.local+' torrents por ID ou título')
+    for(const name of ['JACKETT','PROWLARR']){
+      const provider=d.inventory[name]
+      const selected=d.selected[name]||[]
+      row(panel,name,provider?(provider.ok?'Conectado':provider.error):'Configure URL e chave no servidor')
+      if(!provider)continue
+      const ids=new Set([...Object.keys(provider.ids),...selected])
+      if(!ids.size)el('p','Nenhum indexador ativo encontrado.',panel)
+      for(const id of ids){
+        const label=el('label',null,panel)
+        const box=el('input',null,label)
+        box.type='checkbox';box.name=name;box.value=id;box.checked=selected.includes(id)
+        label.append(provider.ids[id]||id+' • sem confirmação')
+      }
+    }
+    $('archive').value=d.archive
+    $('sources').hidden=false
+  }catch(e){toast(e.message)}finally{button.disabled=false}
+}
+$('sources').onsubmit=async e=>{
+  e.preventDefault()
+  const selected={}
+  for(const input of $('indexes').querySelectorAll('input:checked')){
+    (selected[input.name]??=[]).push(input.value)
+  }
+  try{
+    await api('/admin/providers','PUT',{selected,archive:$('archive').value})
+    toast('Fontes atualizadas. Confira a busca em Diagnósticos.')
+  }catch(err){toast(err.message)}
+}
+function report(r){
+  if(!r.id){toast('Ainda não houve uma consulta.');return}
+  $('report').hidden=false
+  const total=Object.values(r.counts).reduce((a,b)=>a+b,0)
+  $('searchTitle').textContent=r.id+' • '+date(r.ts)
+  $('explain').textContent=total+' brutos • '+r.accepted+' aceitos • '+r.drops.length+' descartados • '+r.shown+' exibidos. '+(r.shown?'Sob demanda depende de peers ou web seed.':total?'Confira os descartes abaixo.':Object.keys(r.errors).length?'Falha ou resposta vazia. Confira cada provedor.':Object.keys(r.counts).length===1?'Sem fonte complementar ou Comet ativo e sem item local correspondente.':'Nenhuma fonte consultada retornou itens.')
+  const target=$('providersReport')
+  target.replaceChildren()
+  for(const [key,err] of Object.entries(r.errors))row(target,key,err,'Falha')
+  for(const [key,count] of Object.entries(r.counts))row(target,key,'',count+' resultados')
+  list('candidates',r.available,'Nenhuma fonte elegível.',(p,v)=>row(p,v.provider+' • '+v.hash,[v.metadata?'Metadados presentes':'Metadados pendentes',v.peers==null?'Peers não medidos':v.peers+' peers',v.seeds==null?'Seeders desconhecidos':v.seeds+' seeders informados'].join(' • '),v.status))
+  const reasons=$('rejected')
+  reasons.replaceChildren()
+  let i=0
+  function page(){
+    const end=Math.min(i+100,r.drops.length)
+    for(;i<end;i++){
+      const [provider,n,reason]=r.drops[i]
+      row(reasons,provider+' • resultado '+n,reason)
+    }
+    if(i<r.drops.length){
+      const btn=el('button','Exibir mais descartes',reasons)
+      btn.onclick=()=>{btn.remove();page()}
+    }
+  }
+  page()
+  if(!i)el('p','Nenhum descarte.',reasons)
+}
+$('recent').onclick=async()=>{
+  try{report(await api('/admin/search'))}catch(e){toast(e.message)}
+}
+$('inspect').onsubmit=async e=>{
+  e.preventDefault()
+  const btn=e.target.querySelector('button')
+  btn.disabled=true;btn.textContent='Consultando fontes…'
+  try{
+    report(await api('/admin/search/'+encodeURIComponent(e.target.elements.mid.value.trim()),'POST',{}))
+    await refresh()
+  }catch(err){toast(err.message)}finally{btn.disabled=false;btn.textContent='Testar busca'}
+}

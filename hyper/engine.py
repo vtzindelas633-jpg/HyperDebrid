@@ -333,7 +333,7 @@ class Engine:
         job.last = now
         if choice:
             job.web_retry = 0
-            if not job.peers:
+            if not job.peers and time.monotonic() - job.announced > 15:
                 job.announced = 0
         job.retry = 0
         if job.state == "failed" and not job.reason.startswith("Metadados"):
@@ -524,6 +524,8 @@ class Engine:
         total = (j.total + j.piece - 1) // j.piece
         first = j.requested if j.requested is not None else j.web_cursor
         j.requested = None
+        if first < total and j.handle.have_piece(first):
+            first = j.web_cursor
         if j.targets:
             spans = [
                 (f["offset"] // j.piece, (f["offset"] + f["size"] - 1) // j.piece)
@@ -775,7 +777,7 @@ class Engine:
             if (
                 old.readers
                 and old.state in ("processing", "downloading")
-                and not old.peers
+                and not old.speed
                 and not old.web_task
                 and now - old.changed > 8
             ):

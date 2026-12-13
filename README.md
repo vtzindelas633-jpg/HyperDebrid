@@ -1,4 +1,4 @@
-# HyperDebrid v2.0.0 — Definitive Edition
+# HyperDebrid v2.1.0 — Ultimate Stability
 
 **Maximum Speed. Maximum Stability. Maximum Availability.**
 
@@ -6,19 +6,25 @@ Servidor pessoal de BitTorrent e reprodução direta para o Stremio. Usa Comet p
 
 Use somente arquivos que você possa baixar e redistribuir. O cliente BitTorrent também envia peças aos peers e expõe o IP público da VPS. Confirme as regras da hospedagem e os direitos de cada obra. O software não verifica licenças de conteúdo.
 
-## Atualizar da v1.2.0 no Termux ARM64
+## Diagnóstico de reprodução
 
-Pare a sessão antiga do HyperCloud com **Ctrl+C**. Aguarde o servidor encerrar. Pause rotinas antigas de atualização do IP e não execute dois renovadores simultaneamente. No Termux, use uma linha na instalação existente.
+A v2.1.0 prioriza leitores, reaproveita vagas de tarefas antigas sem dados e libera a preparação quando o cliente desconecta. O motor solicita novamente metadados corrompidos e aguarda a gravação das peças antes do FFprobe. O supervisor publica um horário em `data/ready` após verificar as respostas de saúde. Um marcador vazio ou antigo não comprova que os serviços estão ativos.
+
+**Sob demanda** indica descoberta. Metadados e contagens de seeders não garantem transferência. **Transferindo** exige tráfego observado. **Cache disponível** indica conclusão pelo libtorrent. A interface omite fontes em falha recente. O Archive depende de HTTPS público, intervalos corretos e peças íntegras. Um tracker pode estar inacessível mesmo com o vídeo disponível via HTTPS. Sem dados verificados, espaço suficiente ou formato compatível, o servidor ainda pode devolver 503. Veja a fase da falha nos diagnósticos e confira a reserva de armazenamento. Testes Linux e ARM64 não substituem testes físicos no Galaxy A32 e na TV.
+
+## Atualizar da v2.0.0 no Termux ARM64
+
+O atualizador solicita a parada do supervisor e aguarda a confirmação. Execute na instalação existente.
 
 ```sh
-cd ~/HyperDebrid && git fetch origin tag v2.0.0 && bash -c "$(git show v2.0.0:scripts/update-termux.sh)"
+cd ~/HyperDebrid && git fetch origin tag v2.1.0 && bash -c "$(git show v2.1.0:scripts/update-termux.sh)"
 ```
 
 O Git baixa a tag antes de trocar os arquivos. O atualizador recusa alterações locais em arquivos rastreados, salva a revisão e cria um backup privado em `backups/`. Só então muda o código e inicia o supervisor em segundo plano. Funciona também em um clone da tag antiga com HEAD destacado. A distribuição hypercloud, o ambiente Python e o FFmpeg são reutilizados. A lista de dependências é a mesma. A URL pública, o manifesto, as chaves do add-on e a base SQLite permanecem válidos.
 
 O backup exige espaço para o banco e as configurações. Inclui o código em formato Git bundle, `data.tar` com SQLite, chaves e certificados em data, o .env existente, ~/.acme.sh, ~/.config/Jackett e dados do Comet em /app/data da distribuição hypercloud. Arquivos externos em outros caminhos ou distribuições continuam no lugar e não entram na cópia. Os vídeos em data/files são reaproveitados sem duplicação. Exclusões posteriores de cache não são reversíveis pelo backup. Guarde o diretório de backup como segredo, de preferência também em mídia privada criptografada.
 
-Sem confirmação de saúde do HyperDebrid e do Comet local em até 150 s, o script solicita a parada e volta ao código anterior se a parada for confirmada. Isso evita executar dois servidores no mesmo banco. Em caso de falha de parada, confira a sessão e data/host.log. O rollback preserva as chaves e os dados correntes. A v1.2.0 volta ao funcionamento em primeiro plano. Para recuperar um arquivo corrompido, pare os serviços, extraia data.tar em uma pasta privada separada e restaure apenas o arquivo necessário. Para SQLite, mantenha juntos banco, WAL e SHM da mesma cópia. O backup não restaura a zona DNS.
+Sem confirmação de saúde do HyperDebrid e do Comet local em até 150 s, o script solicita a parada e volta ao código anterior se a parada for confirmada. Isso evita executar dois servidores no mesmo banco. Em caso de falha de parada, confira a sessão e data/host.log. O rollback preserva as chaves e os dados correntes. A versão anterior volta ao funcionamento em primeiro plano. Para recuperar um arquivo corrompido, pare os serviços, extraia data.tar em uma pasta privada separada e restaure apenas o arquivo necessário. Para SQLite, mantenha juntos banco, WAL e SHM da mesma cópia. O backup não restaura a zona DNS.
 
 | Ação no diretório ~/HyperDebrid | Comando |
 |---|---|
@@ -138,7 +144,7 @@ Use o Termux de 64 bits atualizado pelo F-Droid ou pelo repositório oficial. O 
 pkg update
 pkg install git -y
 cd "$HOME"
-git clone --branch v2.0.0 https://github.com/vtzindelas633-jpg/HyperDebrid.git
+git clone --branch v2.1.0 https://github.com/vtzindelas633-jpg/HyperDebrid.git
 cd HyperDebrid
 bash scripts/termux.sh
 ```
@@ -330,7 +336,7 @@ COMET_DIR="$DEPS/comet" .venv/bin/python -m pytest -q
 
 Sem COMET_DIR, o teste externo é pulado. O teste cria um ID IMDb sintético e metadados locais. Duas rotas de protocolo em um servidor HTTP de teste anunciam o mesmo arquivo pelos formatos de Jackett e Prowlarr. O Comet original faz a busca e a deduplicação. O teste consome o manifesto e os streams, transfere bytes e usa o cliente de debrid original do Comet e o SDK Python do StremThru. Os testes não acessam catálogos privados e não são copiados para a imagem. A validação de dispositivos físicos, certificados de produção, indexadores de terceiros e desempenho sustentado depende da instalação.
 
-O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v2.0.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
+O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v2.1.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
 
 ## Projetos e licenças
 

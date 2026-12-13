@@ -164,3 +164,30 @@ server.serve_forever()
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(check())
+
+
+def test_ready_handshake(tmp_path):
+    import shutil
+    from pathlib import Path
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(Path("scripts/cloud.sh"), scripts / "cloud.sh")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "host.pid").write_text(str(os.getpid()))
+    info = {
+        "services": {"Comet": {"status": "Online"}, "HyperDebrid": {"status": "Online"}}
+    }
+    (data / "ready").touch()
+    publish(data, info)
+    result = subprocess.run(
+        ["bash", scripts / "cloud.sh", "start"],
+        capture_output=True,
+        timeout=4,
+        check=True,
+    )
+    assert b"online" in result.stdout
+    info["services"]["Comet"]["status"] = "Sem resposta"
+    publish(data, info)
+    assert not (data / "ready").exists()

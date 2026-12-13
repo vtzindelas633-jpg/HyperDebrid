@@ -28,6 +28,9 @@ def verify(root):
         PUBLIC_URL="http://testserver",
         COMET_URLS="",
         ARCHIVE_ITEMS=DEFAULT_ARCHIVE,
+        MAX_DOWNLOADS="1",
+        MAX_JOBS="12",
+        MAX_STREAMS="2",
     )
 
     def isolated():

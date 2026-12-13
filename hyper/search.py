@@ -462,6 +462,17 @@ class Search:
                 and not (j and (j.peers or j.done))
             ):
                 reason = "Zero seeders informados e sem dados locais"
+            if j and not cached and not (j.peers or j.speed or j.web_rate):
+                if (
+                    j.archive
+                    and j.diag.get("failures", 0) >= 2
+                    and j.web_retry > time.monotonic()
+                ):
+                    reason = reason or "HTTPS sem transferência • " + j.diag.get(
+                        "web", "Falha"
+                    )
+                elif j.attempts and j.retry > time.monotonic() and not j.archive:
+                    reason = reason or "Sem peers • aguardando nova tentativa"
             if reason:
                 drops.append([row["provider"], row["number"], reason])
                 continue
@@ -551,6 +562,8 @@ class Search:
                 status = (
                     "💾 Cache disponível"
                     if cached
+                    else "Transferindo • sob demanda"
+                    if j and (j.speed or j.web_rate)
                     else (
                         "Internet Archive • Sob demanda"
                         if entry and entry.item

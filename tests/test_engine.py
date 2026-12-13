@@ -288,3 +288,71 @@ def test_mkv(tmp_path, monkeypatch, height, status):
             assert response.headers["content-type"] == "video/x-matroska"
         else:
             assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+
+
+def test_recovery_busy_queue(tmp_path, monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from hyper.engine import Engine
+    from hyper.state import State
+    from hyper.stream import HyperStream
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MAX_JOBS", "2")
+    monkeypatch.setenv("MAX_DOWNLOADS", "1")
+    monkeypatch.setenv("MAX_STREAMS", "1")
+    monkeypatch.setenv("RESERVE_MB", "1")
+    state = State()
+    old = int(time.time()) - 300
+    for key in ("a" * 40, "b" * 40):
+        state.sql(
+            "INSERT INTO jobs VALUES(?,?,?,?)",
+            (key, old, old, b"bad" if key.startswith("b") else None),
+        )
+    state.sql("INSERT INTO users VALUES('u','TV','unused','default')")
+    state.db.close()
+
+    async def exercise():
+        state = State()
+        e = Engine(state, local())
+        stream = HyperStream(state, e)
+        try:
+            assert state.sql("SELECT count(info) FROM jobs").fetchone()[0] == 0
+            e.tick()
+            assert sum(j.state == "processing" for j in e.jobs.values()) == 1
+            target = "c" * 40
+            link = state.ticket("u", [dict(hash=target, res=1080)])
+            tid, sig = link.split("/")[-2:]
+
+            async def abort():
+                await e.wake.wait()
+                assert e.jobs[target].readers
+                e.tick()
+                assert e.jobs[target].state == "processing"
+                return {"type": "http.disconnect"}
+
+            request = Request(
+                {"type": "http", "method": "GET", "headers": []}, receive=abort
+            )
+            with pytest.raises(HTTPException) as error:
+                await asyncio.wait_for(stream.play(request, tid, sig), 2)
+            assert error.value.status_code == 408
+            j = e.jobs[target]
+            assert not j.readers and not stream.slots.locked()
+            j.archive = "sintel_202604"
+            j.piece = j.total = 524288
+            for _ in range(2):
+                e.pump(j, time.monotonic())
+                j.web_task.cancel()
+                await asyncio.sleep(0.02)
+                assert j.web_task is None and not e.tasks
+            e.remove(target)
+            assert target not in e.jobs
+        finally:
+            await e.close()
+            state.db.close()
+
+    asyncio.run(exercise())

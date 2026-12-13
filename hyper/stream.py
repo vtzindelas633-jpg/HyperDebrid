@@ -169,8 +169,10 @@ class MediaResponse(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            await self.body_iterator.aclose()
-            self.release()
+            try:
+                await self.body_iterator.aclose()
+            finally:
+                self.release()
 
 
 class HyperStream:
@@ -196,7 +198,7 @@ class HyperStream:
 
         watcher = asyncio.create_task(disconnected())
         preparing = asyncio.create_task(self.prepare(request, tid, sig))
-        delivered = False
+        response = None
         try:
             await asyncio.wait(
                 (watcher, preparing), return_when=asyncio.FIRST_COMPLETED
@@ -204,14 +206,20 @@ class HyperStream:
             if watcher.done():
                 raise HTTPException(408, "Requisição interrompida")
             response = preparing.result()
-            delivered = True
-            return response
         finally:
             watcher.cancel()
             preparing.cancel()
-            results = await asyncio.gather(preparing, watcher, return_exceptions=True)
-            if not delivered and isinstance(results[0], MediaResponse):
+            try:
+                results = await asyncio.gather(
+                    preparing, watcher, return_exceptions=True
+                )
+            except asyncio.CancelledError:
+                if isinstance(response, MediaResponse):
+                    response.release()
+                raise
+            if response is None and isinstance(results[0], MediaResponse):
                 results[0].release()
+        return response
 
     async def prepare(self, request, tid, sig):
         requested = time.monotonic()
@@ -250,6 +258,7 @@ class HyperStream:
                             continue
                     j.readers += 1
                     try:
+                        attempt = time.monotonic()
                         phase = "metadados"
                         async with asyncio.timeout(
                             float(
@@ -259,6 +268,12 @@ class HyperStream:
                             )
                         ):
                             while not j.files:
+                                if (
+                                    n + 1 < len(choices)
+                                    and not j.peers
+                                    and time.monotonic() - attempt > 10
+                                ):
+                                    raise TimeoutError
                                 if j.state == "failed":
                                     raise ValueError
                                 await asyncio.sleep(0.04)
@@ -276,6 +291,16 @@ class HyperStream:
                                 self.engine.storage
                             ):
                                 raise ValueError
+                            if n + 1 < len(choices) and not j.archive and not j.done:
+                                # Give a peerless swarm a bounded head start before fallback.
+                                while (
+                                    not j.peers
+                                    and not j.done
+                                    and j.state not in ("failed", "cached", "partial")
+                                ):
+                                    if time.monotonic() - attempt > 10:
+                                        raise TimeoutError
+                                    await asyncio.sleep(0.1)
                             async with j.probes_lock:
                                 height = await probe(j, f, path)
                             if choice.get("res", height) != height:

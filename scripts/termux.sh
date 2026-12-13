@@ -18,7 +18,7 @@ if [ ! -f data/android.env ]; then
 fi
 # Serialize stale PID cleanup and creation, including simultaneous starts.
 exec 9>data/host.lock
-flock -n 9 || exit 1
+if command -v flock >/dev/null; then flock -n 9 || exit 1; fi
 if [[ -f data/host.pid ]]; then
     old=$(cat data/host.pid)
     if [[ $old =~ ^[0-9]+$ ]] && kill -0 "$old" 2>/dev/null; then exit 1; fi

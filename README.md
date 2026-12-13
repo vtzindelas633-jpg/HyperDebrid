@@ -1,4 +1,4 @@
-# HyperDebrid v1.0.0
+# HyperCloud + HyperDebrid v1.1.0
 
 **Maximum Speed. Maximum Stability.**
 
@@ -6,7 +6,47 @@ Servidor pessoal de BitTorrent e reprodução direta para o Stremio. Usa Comet p
 
 Use somente arquivos que você possa baixar e redistribuir. O cliente BitTorrent também envia peças aos peers e expõe o IP público da VPS. Confirme as regras da hospedagem e os direitos de cada obra. O software não verifica licenças de conteúdo.
 
-## Instalação rápida
+## HyperCloud Control Center
+
+O HyperCloud executa o HyperDebrid e o Comet na rede doméstica. Você precisa de Wi-Fi, acesso à internet para buscar fontes e peers e permissão para redistribuir os vídeos. A instalação local não exige VPS, cartão ou assinatura. O servidor começa sem fontes. Configure os indexadores conforme a seção de busca.
+
+### Android 13 pelo Termux
+
+Use o Termux de 64 bits atualizado pelo F-Droid ou pelo repositório oficial. O alvo é o Galaxy A32 4G com sistema ARM64. Deixe cerca de 4 GiB livres para preparar o ambiente, além do espaço dos vídeos. Trabalhe na pasta pessoal do Termux. O armazenamento compartilhado do Android impõe restrições de execução.
+
+```sh
+pkg update
+pkg install git -y
+cd "$HOME"
+git clone --branch v1.1.0 https://github.com/vtzindelas633-jpg/HyperDebrid.git
+cd HyperDebrid
+bash scripts/termux.sh
+```
+
+O instalador usa o proot-distro com suporte a imagens OCI e referências por digest. O PRoot extrai a distribuição ARM64 do Comet e usa seu Python 3.13 em um ambiente separado para o HyperDebrid. Nenhum daemon Docker ou acesso root no Android é necessário. O primeiro início baixa a distribuição, ffmpeg e pacotes Python. Se o proot-distro não reconhecer a referência, atualize os pacotes oficiais do Termux. O comando de início é sempre `bash scripts/termux.sh`.
+
+1. Deixe a sessão aberta. Quando o endereço aparecer, abra outra sessão do Termux e execute `cd ~/HyperDebrid && cat data/ADMIN_KEY`. Guarde a chave em segredo.
+2. Abra o endereço exibido no navegador e entre no Control Center. Em **Chaves de API**, escolha o perfil Smart TV. Instale o manifesto individual no Stremio.
+3. Para habilitar buscas, edite `~/HyperDebrid/data/android.env` com os parâmetros de Jackett ou Prowlarr listados abaixo. Use um parâmetro por linha, sem aspas externas, preservando as aspas do JSON. Se já tiver um Comet confiável na rede, use `COMET_URLS=http://IP:PORTA` para dispensar o processo local. Pressione Ctrl+C na primeira sessão e rode o comando de início novamente.
+4. O endereço vem da rota IPv4 privada. Se houver VPN, múltiplas interfaces ou troca de rede, informe `LAN_IP` no mesmo arquivo, reinicie e reinstale o manifesto caso o endereço tenha mudado. Reserve o IP no roteador. Se configurar HTTPS direto, informe `TLS_CERT=/srv/data/fullchain.pem`, `TLS_KEY=/srv/data/privkey.pem` e `PUBLIC_URL=https://nome-do-certificado:3000`. Use um certificado confiável no dispositivo e DNS que resolva para o celular.
+
+O perfil Android usa uma vaga de download, duas respostas de vídeo simultâneas, até 48 conexões, 12 torrents e cota inicial de 6 GiB. O Comet escuta no loopback do celular na porta 18080. O supervisor tenta reiniciar processos que encerrarem enquanto a sessão estiver viva. O controle **Desligar servidor** pausa o libtorrent e bloqueia busca, reprodução e API de mídia, preservando o painel, o Comet e o manifesto. A escolha persiste. Para encerrar tudo no celular, pressione Ctrl+C. No Linux, execute `docker compose stop`.
+
+O Android pode suspender o Termux, limitar processos filhos ou ocultar métricas de sistema. Leituras indisponíveis aparecem como **Sem leitura**. O instalador tenta manter a CPU acordada durante a sessão. Se desejar, permita uso de bateria sem restrições para o Termux nas configurações da Samsung. Vigie aquecimento, consumo e espaço disponível. Não há garantia de execução permanente ou após reinício do aparelho. Não exponha o serviço HTTP à internet.
+
+**Alternativa se o firmware bloquear PRoot.** Use o modo Linux em um computador da rede e instale o Stremio nativo no celular. Para portar o servidor para um APK, o procedimento de engenharia é compilar libtorrent para arm64-v8a com Android NDK e JNI, hospedar a fila e o HTTP em um serviço em primeiro plano com notificação, usar armazenamento privado e Android Keystore, consultar um Comet em rede e repetir os testes de Range e suspensão em aparelho físico. Esta distribuição não inclui APK de servidor.
+
+### Linux na rede Wi-Fi
+
+Com Python 3, Git e Docker Compose instalados, execute `./scripts/lan.sh` na raiz do clone. O script grava o IPv4 privado detectado em BIND_IP e PUBLIC_URL no arquivo `.env` e inicia o Compose. Para escolher outra interface, use `LAN_IP=192.168.1.20 ./scripts/lan.sh` com o endereço real do computador. Leia a chave com `docker compose exec hyperdebrid cat /data/ADMIN_KEY`. Preserve o arquivo de ambiente no servidor. Para uma instalação restrita ao próprio computador, siga o modo local abaixo.
+
+### Samsung Crystal UHD
+
+Conecte TV e servidor à mesma rede, sem isolamento de clientes. Libere apenas a porta do serviço para a sub-rede doméstica. A URL do manifesto e a do vídeo devem apontar para o IP do servidor ou para seu domínio HTTPS. Instale pelo aplicativo do celular ou do computador e sincronize a mesma conta. Alguns clientes exigem HTTPS com certificado público e podem bloquear HTTP privado. Evite transmitir chaves sem TLS mesmo no Wi-Fi. H.264 e áudio AAC costumam ser a primeira escolha. HEVC e AV1 dependem do modelo e do player. A seleção de idioma e codec usa o nome da publicação. A altura e a largura são verificadas no vídeo antes do envio.
+
+O painel mostra a saúde HTTP do Comet em intervalos de 20 segundos, latência, peers conectados, taxas de transferência, cota efetiva e o último resultado de busca. A saúde do Comet não confirma disponibilidade de cada indexador. O limite de downloads se adapta à memória disponível e à carga da CPU. A cota reserva espaço para o sistema e margem para oscilações de uso. A limpeza manual elimina arquivos completos sem leitores ativos. A limpeza automática segue a cota e a retenção. A versão aceita exclusivamente vídeo 1920 × 1080, inclusive para links emitidos anteriormente. Arquivos antigos de outras resoluções podem continuar no disco até a limpeza.
+
+## Linux em modo local
 
 Use Linux x86-64, Git, Docker Engine e o plugin Docker Compose v2 com suporte a `--wait`. Para começar, reserve 2 vCPU, 2 a 4 GiB de RAM, SSD e espaço para as imagens, os torrents inteiros e a reserva de disco. São estimativas de dimensionamento. A vazão necessária depende do bitrate de pico e do número de telas. Para um vídeo de 60 Mbit/s, por exemplo, o servidor precisa entregar mais de 7,5 MB/s continuamente, além do tráfego BitTorrent.
 
@@ -59,11 +99,11 @@ O manifesto individual tem o caminho `/addon/{chave}/manifest.json`. Trate a URL
 ## Reprodução e classificação
 
 - Filmes usam `tt1234567`. Episódios usam `tt1234567:1:2`. O add-on atende `/addon/{chave}/stream/{movie|series}/{id}.json`. A seleção de séries requer identificação do episódio no arquivo, como S01E02 ou 1x02. Lotes sem numeração reconhecível podem ficar indisponíveis.
-- A consulta usa um pool HTTP assíncrono, concorrência limitada, até três tentativas com espera exponencial, cache por ID e deduplicação por BTIH. O painel informa seeders apenas quando o provedor os relata. A disponibilidade em cache exige o torrent completo verificado pelo libtorrent.
+- A consulta usa um pool HTTP assíncrono, concorrência limitada, até três tentativas com espera exponencial, cache por ID e deduplicação por BTIH. O add-on informa seeders apenas quando o provedor os relata. A disponibilidade em cache exige o torrent completo verificado pelo libtorrent.
 - O ranking combina cache, peers, seeders, vazão observada ou estimada por oferta, tamanho, resolução, perfil, idioma e proporção histórica de transferências bem-sucedidas. Sem medição, a estimativa é relativa. Nenhuma taxa inventada aparece no painel.
 - PT-BR, PT-PT e dual são inferidos de marcadores no nome. Uma publicação dual sem indicação brasileira permanece sem bandeira. O idioma das faixas, o HDR e os codecs informados antes da reprodução dependem da descrição da fonte.
-- A primeira tentativa espera metadados e peças de inicialização. Para MP4 com índice ao final, o motor prioriza também a cauda. O ffprobe valida vídeo H.264, HEVC ou AV1 com altura real de 1080 ou 2160 linhas. O filtro estrito exclui versões recortadas com outras alturas. Contêineres MKV e MP4 são enviados sem transcodificar, preservando HDR10, HDR10+, Dolby Vision e faixas AAC, AC3 e E-AC3. O aparelho, aplicativo, tela e receptor de áudio precisam suportar o formato.
-- O motor tenta até duas alternativas de mesma resolução, idioma e marcadores técnicos antes de responder. A primeira fonte selecionada fica associada ao link, inclusive em HEAD e seeks. O arquivo não muda no meio da sessão. Cada nova posição prioriza as peças e uma janela de leitura de 2 a 16 MiB. São enviados blocos de até 256 KiB após verificação das peças. Um timeout inicial resulta em 503. Uma interrupção após os cabeçalhos encerra a conexão e permite ao player retomar com Range.
+- A primeira tentativa espera metadados e peças de inicialização. Para MP4 com índice ao final, o motor prioriza também a cauda. O ffprobe valida vídeo H.264, HEVC ou AV1 com resolução real de 1920 × 1080. O filtro estrito exclui versões recortadas com outras alturas. Contêineres MKV e MP4 são enviados sem transcodificar, preservando HDR10, HDR10+, Dolby Vision e faixas AAC, AC3 e E-AC3. O aparelho, aplicativo, tela e receptor de áudio precisam suportar o formato.
+- O motor tenta até duas alternativas de mesma resolução, idioma e marcadores técnicos antes de responder. A primeira fonte selecionada fica associada ao link, inclusive em HEAD e seeks. O arquivo não muda no meio da sessão. Cada nova posição prioriza as peças e uma janela de leitura de 1 a 8 MiB conforme velocidade e variação da taxa de download. São enviados blocos de até 256 KiB após verificação das peças. Um timeout inicial resulta em 503. Uma interrupção após os cabeçalhos encerra a conexão e permite ao player retomar com Range.
 - O histórico registra transferências HTTP, inclusive intervalos, e não o tempo efetivamente assistido. As taxas BitTorrent são de payload. CPU e RAM refletem o sistema visível ao processo. O gráfico mantém os dois últimos minutos da sessão do navegador.
 
 ## API Store v0
@@ -168,9 +208,9 @@ uv pip install --python "$DEPS/comet/.venv/bin/python" --no-deps "$DEPS/stremthr
 COMET_DIR="$DEPS/comet" .venv/bin/python -m pytest -q
 ```
 
-Sem COMET_DIR, o teste externo é pulado. O teste cria um ID IMDb sintético e metadados locais. Dois servidores de protocolo de teste no mesmo processo anunciam o mesmo arquivo pelos formatos de Jackett e Prowlarr. O Comet original faz a busca e a deduplicação. O teste consome o manifesto e os streams, transfere bytes e usa o cliente de debrid original do Comet e o SDK Python do StremThru. Os testes não acessam catálogos privados e não são copiados para a imagem. A validação de dispositivos físicos, certificados de produção, indexadores de terceiros e desempenho sustentado depende da instalação.
+Sem COMET_DIR, o teste externo é pulado. O teste cria um ID IMDb sintético e metadados locais. Duas rotas de protocolo em um servidor HTTP de teste anunciam o mesmo arquivo pelos formatos de Jackett e Prowlarr. O Comet original faz a busca e a deduplicação. O teste consome o manifesto e os streams, transfere bytes e usa o cliente de debrid original do Comet e o SDK Python do StremThru. Os testes não acessam catálogos privados e não são copiados para a imagem. A validação de dispositivos físicos, certificados de produção, indexadores de terceiros e desempenho sustentado depende da instalação.
 
-O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v1.0.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
+O [workflow](.github/workflows/ci.yml) verifica lint, testes, dependências com pip-audit, Bandit e a pilha no Docker. Tags semânticas como `v1.1.0` disparam a publicação da imagem no GHCR e a criação da release após as verificações. Consulte [Actions](https://github.com/vtzindelas633-jpg/HyperDebrid/actions) para o estado de cada execução.
 
 ## Projetos e licenças
 

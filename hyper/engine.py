@@ -10,10 +10,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 import libtorrent as lt
 from fastapi import HTTPException
 
 from .cloud import capacity, resources
+from .sources import MIB, Sources, tracker_hints
 from .state import GiB
 
 HASH = re.compile("[a-fA-F0-9]{40}")
@@ -45,7 +47,16 @@ def public_session():
             no_connect_privileged_ports=True,
             connections_limit=int(os.getenv("CONNECTIONS", "160")),
             upload_rate_limit=int(os.getenv("UPLOAD_KB", "1024")) * 1024,
-            alert_mask=0,
+            enable_dht=True,
+            dht_bootstrap_nodes="dht.libtorrent.org:25401,router.bittorrent.com:6881,router.utorrent.com:6881",
+            announce_to_all_trackers=True,
+            announce_to_all_tiers=True,
+            alert_mask=int(
+                lt.alert.category_t.error_notification
+                | lt.alert.category_t.tracker_notification
+                | lt.alert.category_t.dht_notification
+                | lt.alert.category_t.status_notification
+            ),
         )
     )
     deny = lt.ip_filter()
@@ -92,6 +103,21 @@ class Job:
     reason: str = ""
     probes: dict = field(default_factory=dict)
 
+    web_bytes: int = 0
+    web_rate: int = 0
+    web_last: float = 0
+    web_retry: float = 0
+    web_task: asyncio.Task | None = None
+    web_cursor: int = 0
+    requested: int | None = None
+    archive: str = ""
+    announced: float = 0
+    diag: dict = field(
+        default_factory=lambda: dict(
+            tracker_peers=0, dht_peers=0, tracker_errors=0, announces=0
+        )
+    )
+
     def public(self):
         return dict(
             id=self.key,
@@ -104,13 +130,21 @@ class Job:
             status=self.state,
             bytes=self.done,
             size=self.size,
-            speed=self.speed,
+            speed=self.speed + self.web_rate,
+            diagnostics=dict(
+                self.diag,
+                archive=self.archive,
+                web_bytes=self.web_bytes,
+                web_rate=self.web_rate,
+            ),
             upload=self.upload,
             peers=self.peers,
             reason=self.reason,
         )
 
     def fail(self, message):
+        if self.web_task:
+            self.web_task.cancel()
         self.handle.pause()
         self.state = "failed"
         self.reason = message
@@ -121,6 +155,14 @@ class Engine:
         self.s = state
         self.session = session or public_session()
         self.jobs = {}
+        self.sources = Sources(state)
+        self.dht_nodes = None
+        self.dht_sample = 0
+        self.tasks = set()
+        self.reads = {}
+        state.sql(
+            "CREATE TABLE IF NOT EXISTS archive_sources(hash TEXT PRIMARY KEY,item TEXT)"
+        )
         self.limit = int(os.getenv("MAX_DOWNLOADS", "3"))
         self.enabled = True
         self.slots = self.limit
@@ -138,12 +180,19 @@ class Engine:
             raise ValueError("Hash inválido no banco")
         # Rebuild from the BTIH alone. Never trust tr, ws, xs, x.pe or paths in a URL.
         p = lt.parse_magnet_uri("magnet:?xt=urn:btih:" + key)
+        entry = self.sources.entries.get(key)
+        if entry and not row["info"]:
+            p.ti = lt.torrent_info(b"d4:info" + entry.info + b"e")
         if row["info"]:
             p.ti = lt.torrent_info(b"d4:info" + row["info"] + b"e")
             if str(p.ti.info_hashes().v1) != key:
                 raise ValueError("Hash divergente")
         p.save_path = str(self.storage / key)
-        p.trackers = os.getenv("TRACKERS", "").split()
+        p.trackers = list(
+            dict.fromkeys(
+                os.getenv("TRACKERS", "").split() + (entry.trackers if entry else [])
+            )
+        )
         p.flags &= ~lt.torrent_flags.auto_managed
         p.flags |= (
             lt.torrent_flags.paused
@@ -155,7 +204,13 @@ class Engine:
         handle = self.session.add_torrent(p)
         self.jobs[key] = Job(key, handle, row["added"], row["last"])
 
-    def add(self, key, uid):
+        saved = self.s.sql(
+            "SELECT item FROM archive_sources WHERE hash=?", (key,)
+        ).fetchone()
+        if saved and saved[0] in sum(self.sources.archives.values(), []):
+            self.jobs[key].archive = saved[0]
+
+    def add(self, key, uid, trackers=None):
         now = int(time.time())
         if key not in self.jobs:
             if len(self.jobs) >= int(os.getenv("MAX_JOBS", "128")):
@@ -166,6 +221,18 @@ class Engine:
         job = self.jobs[key]
         self.s.sql("INSERT OR IGNORE INTO owners VALUES(?,?)", (key, uid))
         self.s.sql("UPDATE jobs SET last=? WHERE hash=?", (now, key))
+        entry = self.sources.entries.get(key)
+        if entry:
+            if entry.item:
+                job.archive = entry.item
+                self.s.sql(
+                    "INSERT OR REPLACE INTO archive_sources VALUES(?,?)",
+                    (key, entry.item),
+                )
+            if not job.handle.status(0).has_metadata:
+                job.handle.set_metadata(entry.info)
+        for url in tracker_hints((trackers or []) + (entry.trackers if entry else [])):
+            job.handle.add_tracker({"url": url})
         job.last = now
         job.retry = 0
         if job.state == "failed" and not job.reason.startswith("Metadados"):
@@ -191,6 +258,9 @@ class Engine:
             self.s.sql("DELETE FROM owners WHERE hash=? AND uid=?", (key, uid))
             if self.s.sql("SELECT 1 FROM owners WHERE hash=?", (key,)).fetchone():
                 return
+        if job.web_task:
+            job.web_task.cancel()
+        self.s.sql("DELETE FROM archive_sources WHERE hash=?", (key,))
         self.session.remove_torrent(job.handle, lt.options_t.delete_files)
         self.s.sql("DELETE FROM jobs WHERE hash=?", (key,))
         self.s.sql("DELETE FROM owners WHERE hash=?", (key,))
@@ -257,10 +327,123 @@ class Engine:
         self.s.sql("UPDATE jobs SET info=? WHERE hash=?", (ti.info_section(), j.key))
         j.handle.unset_flags(lt.torrent_flags.upload_mode)
 
+    async def fetch_web(self, j, first, last):
+        start = time.monotonic()
+        try:
+            await self.sources.pieces(j, first, last)
+            j.web_last = time.monotonic()
+            j.web_rate = int(
+                (min(j.size, (last + 1) * j.piece) - first * j.piece)
+                / max(0.01, j.web_last - start)
+            )
+            j.web_cursor = last + 1
+            j.diag["web"] = "Peças verificadas"
+            j.diag["failures"] = 0
+        except (ValueError, RuntimeError, KeyError, OSError, httpx.HTTPError) as exc:
+            count = j.diag.get("failures", 0) + 1
+            j.diag["failures"] = count
+            j.diag["web"] = (
+                f"HTTP {exc.response.status_code}"
+                if isinstance(exc, httpx.HTTPStatusError)
+                else type(exc).__name__
+            )
+            j.web_retry = time.monotonic() + min(60, 2 ** min(count, 6))
+            self.s.event("Web seed • " + j.diag["web"])
+        finally:
+            j.web_task = None
+
+    def pump(self, j, now):
+        if not j.archive or j.web_task or now < j.web_retry or j.piece > 8 * MIB:
+            return
+        total = (j.size + j.piece - 1) // j.piece
+        first = j.requested if j.requested is not None else j.web_cursor
+        j.requested = None
+        if first >= total or j.handle.have_piece(first):
+            bits = j.handle.status(lt.torrent_handle.query_pieces).pieces
+            first = next((i for i, b in enumerate(bits) if not b), None)
+            if first is None:
+                return
+        last = min(total - 1, first + max(1, 4 * MIB // j.piece) - 1)
+        j.web_task = asyncio.create_task(self.fetch_web(j, first, last))
+        self.tasks.add(j.web_task)
+        j.web_task.add_done_callback(self.tasks.discard)
+
+    async def read_verified(self, j, index):
+        # have_piece can precede disk writeback. Read via libtorrent's disk queue.
+        key = (j.key, index)
+        future = self.reads.get(key)
+        if not future:
+            future = asyncio.get_running_loop().create_future()
+            self.reads[key] = future
+            j.handle.read_piece(index)
+        try:
+            while not future.done():
+                await asyncio.sleep(0.004)
+                self.alerts()
+            data = future.result()
+            if not data:
+                raise OSError("Peça indisponível")
+            return data
+        finally:
+            if self.reads.get(key) is future and future.done():
+                self.reads.pop(key, None)
+
+    def alerts(self):
+        for alert in self.session.pop_alerts():
+            if isinstance(alert, lt.dht_stats_alert):
+                self.dht_nodes = sum(b["num_nodes"] for b in alert.routing_table)
+                continue
+            if isinstance(alert, lt.listen_failed_alert):
+                self.s.event("libtorrent • falha ao abrir porta")
+            if not hasattr(alert, "handle") or not alert.handle.is_valid():
+                continue
+            j = self.jobs.get(str(alert.handle.info_hashes().v1))
+            if not j:
+                continue
+            if isinstance(alert, lt.read_piece_alert):
+                future = self.reads.pop((j.key, alert.piece), None)
+                if future and not future.done():
+                    future.set_result(
+                        bytes(alert.buffer) if not alert.ec.value() else None
+                    )
+            elif isinstance(alert, lt.dht_reply_alert):
+                j.diag["dht_peers"] += alert.num_peers
+            elif isinstance(alert, lt.tracker_reply_alert):
+                j.diag["tracker_peers"] += alert.num_peers
+            elif isinstance(alert, lt.tracker_error_alert):
+                j.diag["tracker_errors"] += 1
+                j.diag["tracker_error"] = alert.error.value()
+            elif isinstance(alert, lt.tracker_announce_alert):
+                j.diag["announces"] += 1
+            elif isinstance(
+                alert,
+                (
+                    lt.metadata_failed_alert,
+                    lt.file_error_alert,
+                    lt.hash_failed_alert,
+                    lt.torrent_error_alert,
+                ),
+            ):
+                j.diag["last_error"] = alert.what()
+                self.s.event("libtorrent • " + alert.what())
+
+    async def close(self):
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await self.sources.client.aclose()
+
     def tick(self):
         now = time.monotonic()
         if not self.enabled:
+            for j in self.jobs.values():
+                if j.web_task:
+                    j.web_task.cancel()
+                j.speed = j.upload = j.web_rate = j.peers = 0
             return
+        if now - self.dht_sample > 10:
+            self.session.post_dht_stats()
+            self.dht_sample = now
         if now - self.sampled >= 5:
             self.cpu, self.ram, available = resources()
             self.slots = capacity(self.limit, available, self.cpu)
@@ -276,12 +459,28 @@ class Engine:
                 st.upload_payload_rate,
                 st.num_peers,
             )
+            if now - j.web_last > 5:
+                j.web_rate = 0
+            j.diag.update(
+                seeds=st.num_seeds,
+                candidates=st.connect_candidates,
+                known=st.list_peers,
+                metadata=st.has_metadata,
+                trackers=len(h.trackers())
+                if now - j.announced >= 30
+                else j.diag.get("trackers", 0),
+            )
             if j.done != st.total_done:
                 j.done = st.total_done
                 j.changed = now
                 j.attempts = 0
             if j.state in ("failed", "queued"):
                 continue
+            if not st.is_seeding and not st.num_peers and now - j.announced >= 30:
+                j.announced = now
+                h.force_reannounce()
+                if self.session.is_dht_running():
+                    h.force_dht_announce()
             if st.errc.value():
                 j.fail("Erro de armazenamento")
                 j.retry = now + 60
@@ -311,6 +510,8 @@ class Engine:
                 j.retry = now + min(900, 5 * 2 ** min(j.attempts, 8))
                 continue
             j.state = "downloading" if j.files else "processing"
+            if j.files:
+                self.pump(j, now)
             slots -= 1
         # A waiting player may preempt a background transfer, never another reader.
         waiting = sum(
@@ -322,6 +523,8 @@ class Engine:
             if slots >= waiting:
                 break
             if not old.readers and old.state in ("processing", "downloading"):
+                if old.web_task:
+                    old.web_task.cancel()
                 old.handle.pause()
                 old.state = "queued"
                 slots += 1
@@ -359,7 +562,7 @@ class Engine:
         while True:
             try:
                 self.tick()
-                self.session.pop_alerts()
+                self.alerts()
                 if time.monotonic() >= cleanup:
                     self.clean()
                     cleanup = time.monotonic() + 10

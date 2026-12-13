@@ -8,6 +8,7 @@ from collections import OrderedDict
 import httpx
 
 from .engine import HASH
+from .sources import tracker_hints
 from .state import GiB
 
 
@@ -97,6 +98,7 @@ def parse(item, episode):
     idx = item.get("fileIdx")
     return dict(
         hash=key,
+        trackers=tracker_hints(item.get("sources", [])),
         title=title,
         episode=episode,
         idx=idx if type(idx) is int and idx >= 0 else None,
@@ -182,16 +184,22 @@ class Search:
     async def fetch(self, kind, mid):
         episode = [int(x) for x in mid.split(":")[1:]]
         groups = await asyncio.gather(
+            self.engine.sources.catalog(mid),
             *(
                 self.query(i, kind, mid)
                 for i in self.s.options["enabled"]
                 if i < len(self.s.providers)
-            )
+            ),
         )
         unique = {}
         for group in groups:
             for item in group:
                 row = parse(item, episode)
+                if row and row["hash"] in unique:
+                    prev = unique[row["hash"]]
+                    prev["trackers"] = row["trackers"] = sorted(
+                        set(row["trackers"] + prev["trackers"])
+                    )
                 if row and (
                     row["hash"] not in unique
                     or (row["seeds"] or 0) > (unique[row["hash"]]["seeds"] or 0)
@@ -236,7 +244,16 @@ class Search:
                 detail = " | ".join(filter(None, [row["language"], *row["tags"]]))
                 if "PT-BR" in detail:
                     detail = "🇧🇷 " + detail
-                status = "💾 Cache disponível" if cached else "🧲 Sob demanda"
+                entry = self.engine.sources.entries.get(row["hash"])
+                status = (
+                    "💾 Cache disponível"
+                    if cached
+                    else (
+                        "Internet Archive • Sob demanda"
+                        if entry and entry.item
+                        else "🧲 Sob demanda"
+                    )
+                )
                 if row["seeds"] is not None and not cached:
                     status += f" • {row['seeds']} seeders"
                 desc = "\n".join(filter(None, [detail, status, row["title"]]))

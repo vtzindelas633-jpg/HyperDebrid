@@ -67,6 +67,8 @@ async def buffer(job, file, pos, count, lookahead):
             job.handle.set_piece_deadline(index, 100 * (index - first))
     for index in range(first, last + 1):
         while not job.handle.have_piece(index):
+            if job.archive:
+                job.requested = index
             if job.state == "failed":
                 raise ValueError
             await asyncio.sleep(0.08)
@@ -164,16 +166,25 @@ class HyperStream:
                     else json.loads(ticket["choices"])
                 )
                 for choice in choices:
-                    j = self.engine.add(choice["hash"], uid)
+                    j = self.engine.add(choice["hash"], uid, choice.get("trackers"))
                     j.readers += 1
                     try:
+                        phase = "metadados"
                         async with asyncio.timeout(
-                            float(os.getenv("START_TIMEOUT", "25"))
+                            float(
+                                os.getenv(
+                                    "METADATA_TIMEOUT", os.getenv("START_TIMEOUT", "60")
+                                )
+                            )
                         ):
                             while not j.files:
                                 if j.state == "failed":
                                     raise ValueError
                                 await asyncio.sleep(0.1)
+                        phase = "buffer"
+                        async with asyncio.timeout(
+                            float(os.getenv("START_TIMEOUT", "75"))
+                        ):
                             f = select(j.files, choice)
                             if j.state != "cached" and len(j.files) > 1:
                                 j.handle.file_priority(f["index"], 7)
@@ -189,6 +200,7 @@ class HyperStream:
                             value = request.headers.get("range")
                             a, b = byte_range(value, f["size"])
                             await buffer(j, f, a, min(b - a + 1, MB), 4 * MB)
+                        j.diag.pop("playback", None)
                         self.s.verify(tid, sig)
                         self.s.sql(
                             "UPDATE tickets SET selected=? WHERE id=?",
@@ -210,7 +222,8 @@ class HyperStream:
                         response = self.transfer(uid, j, f, path, a, b, headers, status)
                         handed_off = True
                         return response
-                    except (TimeoutError, OSError, ValueError, RuntimeError):
+                    except (TimeoutError, OSError, ValueError, RuntimeError) as exc:
+                        j.diag["playback"] = phase + " • " + type(exc).__name__
                         self.s.event("Fonte indisponível ou vídeo incompatível")
                         self.record(uid, choice.get("title", "Magnet"), j, 0, True)
                     finally:
@@ -236,10 +249,15 @@ class HyperStream:
             jitter = 0
             last_rate = j.speed
             try:
-                with path.open("rb") as source:
+                cached = j.state == "cached"
+                piece_index = -1
+                with path.open("rb", buffering=0) as source:
                     source.seek(a)
                     while pos <= b:
                         count = min(256 * 1024, b - pos + 1)
+                        index, offset = divmod(f["offset"] + pos, j.piece)
+                        if not cached:
+                            count = min(count, j.piece - offset)
                         jitter = 0.85 * jitter + 0.15 * abs(j.speed - last_rate)
                         last_rate = j.speed
                         horizon = 3 + min(5, 5 * jitter / max(1, j.speed))
@@ -251,7 +269,15 @@ class HyperStream:
                             float(os.getenv("READ_TIMEOUT", "60"))
                         ):
                             await buffer(j, f, pos, count, ahead)
-                            data = await asyncio.to_thread(source.read, count)
+                            if cached:
+                                data = await asyncio.to_thread(source.read, count)
+                            else:
+                                if index != piece_index:
+                                    piece_data = await self.engine.read_verified(
+                                        j, index
+                                    )
+                                    piece_index = index
+                                data = piece_data[offset : offset + count]
                             if len(data) != count:
                                 raise OSError("Leitura incompleta")
                         pos += count

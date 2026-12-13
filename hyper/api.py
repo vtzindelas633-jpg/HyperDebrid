@@ -45,6 +45,11 @@ class Account(BaseModel):
     profile: Literal["universal", "h264"] = "universal"
 
 
+class Providers(BaseModel):
+    selected: dict[str, list[str]] = Field(max_length=2)
+    archive: str = Field(default="", max_length=4096)
+
+
 class Options(BaseModel):
     quota: int = Field(ge=1, le=100000)
     days: int = Field(ge=1, le=365)
@@ -287,7 +292,7 @@ def create(session_factory=None):
         return dict(
             id="org.hyperdebrid.personal",
             name="HyperDebrid",
-            version="1.2.0",
+            version="2.0.0",
             description="Filmes e séries de fontes autorizadas • 1080p",
             resources=["stream"],
             types=["movie", "series"],
@@ -349,6 +354,7 @@ def create(session_factory=None):
             ],
             users=[dict(r) for r in s.sql("SELECT uid,name,profile FROM users")],
             events=s.events,
+            last_search=search.summary(),
             providers=[search.status.get(i, {}) for i in range(len(s.providers))],
             options=s.options,
             base=s.url,
@@ -377,6 +383,63 @@ def create(session_factory=None):
     async def delete(key: str):
         e.remove(key)
         return dict(ok=True)
+
+    @app.get("/admin/providers", dependencies=[Depends(admin)])
+    async def providers():
+        cat = search.catalog
+        await asyncio.gather(*(cat.discover(name) for name in cat.links))
+        return dict(
+            inventory=cat.inventory,
+            selected=cat.selected,
+            archive=e.sources.custom,
+            local=len(e.sources.unmapped) + sum(map(len, e.sources.local.values())),
+        )
+
+    @app.put("/admin/providers", dependencies=[Depends(admin)])
+    async def configure(body: Providers):
+        cat = search.catalog
+        for name, ids in body.selected.items():
+            allowed = set(cat.inventory.get(name, {}).get("ids", {})) | set(
+                cat.selected.get(name, [])
+            )
+            if (
+                name not in cat.links
+                or len(ids) > 16
+                or not set(ids) <= allowed
+                or any(x.lower() in ("all", "*", "") for x in ids)
+            ):
+                raise HTTPException(400, "Seleção inválida • confira os indexadores")
+        if len(body.archive.split()) > 16 or any(
+            not re.fullmatch(
+                r"tt[0-9]{7,10}(?::[0-9]{1,4}){0,2}=[a-zA-Z0-9][a-zA-Z0-9_.-]{0,160}",
+                pair,
+            )
+            for pair in body.archive.split()
+        ):
+            raise HTTPException(400, "Use IMDb=identificador do Archive")
+        if search.pending:
+            raise HTTPException(409, "Aguarde a busca em andamento")
+        s.sql(
+            "INSERT OR REPLACE INTO settings VALUES(2,?)", (json.dumps(body.selected),)
+        )
+        s.sql("INSERT OR REPLACE INTO settings VALUES(3,?)", (body.archive,))
+        cat.selected = body.selected
+        e.sources.configure(body.archive)
+        search.cache.clear()
+        return dict(ok=True)
+
+    @app.get("/admin/search", dependencies=[Depends(admin)])
+    async def diagnostics():
+        return search.latest or {}
+
+    @app.post("/admin/search/{mid}", dependencies=[Depends(admin)])
+    async def diagnose(mid: str):
+        online()
+        if not re.fullmatch(r"tt[0-9]{7,10}(?::[0-9]{1,3}:[0-9]{1,4})?", mid):
+            raise HTTPException(400, "Use tt1234567 ou tt1234567:1:2")
+        await search.load("series" if ":" in mid else "movie", mid, True)
+        search.evaluate(mid)
+        return search.latest
 
     @app.put("/admin/settings", dependencies=[Depends(admin)])
     async def settings(body: Options):

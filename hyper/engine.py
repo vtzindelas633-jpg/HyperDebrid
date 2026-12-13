@@ -2,6 +2,7 @@
 
 import asyncio
 import ipaddress
+import json
 import os
 import re
 import shutil
@@ -15,6 +16,7 @@ import libtorrent as lt
 from fastapi import HTTPException
 
 from .cloud import capacity, connection_budget, resources, temperature
+from .matching import select
 from .sources import MIB, Sources, tracker_hints
 from .state import GiB
 
@@ -91,6 +93,11 @@ class Job:
     files: list = field(default_factory=list)
     state: str = "queued"
     size: int = 0
+    total: int = 0
+    choices: list = field(default_factory=list)
+    targets: set = field(default_factory=set)
+    complete: set = field(default_factory=set)
+    failures: dict = field(default_factory=dict)
     piece: int = 0
     readers: int = 0
     attempts: int = 0
@@ -129,6 +136,7 @@ class Job:
             files=self.files,
             private=False,
             status=self.state,
+            verified_files=sorted(self.complete),
             bytes=self.done,
             size=self.size,
             speed=self.speed + self.web_rate,
@@ -155,6 +163,9 @@ class Engine:
     def __init__(self, state, session=None):
         self.s = state
         self.session = session or public_session()
+        self.session.apply_settings(
+            {"min_reconnect_time": 5, "close_redundant_connections": False}
+        )
         self.jobs = {}
         self.sources = Sources(state)
         self.dht_nodes = None
@@ -168,6 +179,9 @@ class Engine:
         self.readers = {}
         state.sql(
             "CREATE TABLE IF NOT EXISTS archive_sources(hash TEXT PRIMARY KEY,item TEXT)"
+        )
+        state.sql(
+            "CREATE TABLE IF NOT EXISTS selections(hash TEXT PRIMARY KEY,choices TEXT)"
         )
         self.limit = int(os.getenv("MAX_DOWNLOADS", "3"))
         self.enabled = True
@@ -210,13 +224,18 @@ class Engine:
         handle = self.session.add_torrent(p)
         self.jobs[key] = Job(key, handle, row["added"], row["last"])
 
+        selection = self.s.sql(
+            "SELECT choices FROM selections WHERE hash=?", (key,)
+        ).fetchone()
+        if selection:
+            self.jobs[key].choices = json.loads(selection[0])
         saved = self.s.sql(
             "SELECT item FROM archive_sources WHERE hash=?", (key,)
         ).fetchone()
         if saved and saved[0] in sum(self.sources.archives.values(), []):
             self.jobs[key].archive = saved[0]
 
-    def add(self, key, uid, trackers=None):
+    def add(self, key, uid, trackers=None, choice=None):
         now = int(time.time())
         self.wake.set()
         if key not in self.jobs:
@@ -226,6 +245,14 @@ class Engine:
             self.restore(row)
             self.s.sql("INSERT INTO jobs VALUES(:hash,:added,:last,:info)", row)
         job = self.jobs[key]
+        if (
+            choice
+            and (choice.get("episode") or choice.get("idx") is not None)
+            and not job.files
+        ):
+            wanted = dict(episode=choice.get("episode"), idx=choice.get("idx"))
+            if wanted not in job.choices:
+                job.choices.append(wanted)
         self.s.sql("INSERT OR IGNORE INTO owners VALUES(?,?)", (key, uid))
         if now - job.persisted >= 30:
             self.s.sql("UPDATE jobs SET last=? WHERE hash=?", (now, key))
@@ -270,6 +297,7 @@ class Engine:
         if job.web_task:
             job.web_task.cancel()
         self.s.sql("DELETE FROM archive_sources WHERE hash=?", (key,))
+        self.s.sql("DELETE FROM selections WHERE hash=?", (key,))
         self.session.remove_torrent(job.handle, lt.options_t.delete_files)
         self.s.sql("DELETE FROM jobs WHERE hash=?", (key,))
         self.s.sql("DELETE FROM owners WHERE hash=?", (key,))
@@ -279,6 +307,43 @@ class Engine:
         used = sum(j.done for j in self.jobs.values())
         free = max(0, shutil.disk_usage(self.storage).free - self.reserve)
         return min(self.s.options["quota"] * GiB, used + int(free * 0.90))
+
+    def allocation(self, j, files, targets):
+        if not targets:
+            return j.total
+        return min(
+            j.total,
+            sum(f["size"] + 2 * (j.piece - 1) for f in files if f["index"] in targets),
+        )
+
+    def priorities(self, j):
+        weights = [0] * j.handle.torrent_file().num_files()
+        for index in j.targets:
+            weights[index] = 7
+        j.handle.prioritize_files(weights)
+        self.s.sql(
+            "INSERT OR REPLACE INTO selections VALUES(?,?)",
+            (j.key, json.dumps(j.choices)),
+        )
+
+    def focus(self, j, f):
+        index = f["index"]
+        if not j.targets or index in j.targets or j.state == "cached":
+            return
+        new = j.targets | {index}
+        size = self.allocation(j, j.files, new)
+        if sum(x.size for x in self.jobs.values()) - j.size + size > self.quota():
+            raise ValueError("Espaço insuficiente para este episódio")
+        j.size = size
+        j.targets = new
+        j.choices.append(dict(idx=index))
+        self.priorities(j)
+        if j.state == "partial":
+            j.announced = 0
+            j.handle.force_reannounce()
+            j.state = "queued"
+            j.changed = time.monotonic()
+            self.wake.set()
 
     def admit(self, j):
         ti = j.handle.torrent_file()
@@ -312,13 +377,24 @@ class Engine:
             )
         if not files:
             return j.fail("Metadados sem arquivos")
-        size = ti.total_size()
+        j.total = ti.total_size()
+        j.piece = ti.piece_length()
+        if j.choices and len(files) > 1:
+            for choice in j.choices:
+                try:
+                    j.targets.add(select(files, choice)["index"])
+                except ValueError:
+                    continue
+            if not j.targets:
+                j.choices.clear()
+                return j.fail("Episódio ausente nos metadados")
+        size = self.allocation(j, files, j.targets)
         quota = self.quota()
         for old in sorted(list(self.jobs.values()), key=lambda x: x.last):
             if size + sum(x.size for x in self.jobs.values()) <= quota or size > quota:
                 break
             if (
-                old.state == "cached"
+                old.state in ("cached", "partial")
                 and not old.readers
                 and old.last < time.time() - 60
             ):
@@ -334,6 +410,8 @@ class Engine:
         j.files = files
         j.size = size
         self.s.sql("UPDATE jobs SET info=? WHERE hash=?", (ti.info_section(), j.key))
+        if j.targets:
+            self.priorities(j)
         j.handle.unset_flags(lt.torrent_flags.upload_mode)
 
     async def fetch_web(self, j, first, last):
@@ -342,7 +420,7 @@ class Engine:
             await self.sources.pieces(j, first, last)
             j.web_last = time.monotonic()
             j.web_rate = int(
-                (min(j.size, (last + 1) * j.piece) - first * j.piece)
+                (min(j.total, (last + 1) * j.piece) - first * j.piece)
                 / max(0.01, j.web_last - start)
             )
             j.web_cursor = last + 1
@@ -365,9 +443,31 @@ class Engine:
     def pump(self, j, now):
         if not j.archive or j.web_task or now < j.web_retry or j.piece > 8 * MIB:
             return
-        total = (j.size + j.piece - 1) // j.piece
+        total = (j.total + j.piece - 1) // j.piece
         first = j.requested if j.requested is not None else j.web_cursor
         j.requested = None
+        if j.targets:
+            spans = [
+                (f["offset"] // j.piece, (f["offset"] + f["size"] - 1) // j.piece)
+                for f in j.files
+                if f["index"] in j.targets and f["index"] not in j.complete
+            ]
+            if not spans:
+                return
+            if not any(a <= first <= b for a, b in spans) or j.handle.have_piece(first):
+                bits = j.handle.status(lt.torrent_handle.query_pieces).pieces
+                first = next(
+                    (
+                        i
+                        for a, b in spans
+                        for i in range(a, b + 1)
+                        if i < len(bits) and not bits[i]
+                    ),
+                    None,
+                )
+                if first is None:
+                    return
+            total = next(b + 1 for a, b in spans if a <= first <= b)
         if first >= total or j.handle.have_piece(first):
             bits = j.handle.status(lt.torrent_handle.query_pieces).pieces
             first = next((i for i, b in enumerate(bits) if not b), None)
@@ -522,6 +622,16 @@ class Engine:
                 self.admit(j)
                 if j.state == "failed":
                     continue
+            if j.targets and j.files and not st.is_seeding and st.is_finished:
+                progress = h.file_progress(1)
+                j.complete = {
+                    f["index"]
+                    for f in j.files
+                    if f["index"] in j.targets and progress[f["index"]] == f["size"]
+                }
+                if j.complete == j.targets:
+                    j.state = "partial"
+                    continue
             if j.files and st.is_seeding:
                 j.state = "cached"
                 continue
@@ -573,7 +683,7 @@ class Engine:
             if j.readers:
                 continue
             if time.time() - j.last > 86400 * self.s.options["days"] or (
-                used > self.quota() and j.state == "cached"
+                used > self.quota() and j.state in ("cached", "partial")
             ):
                 used -= j.size
                 self.remove(j.key)

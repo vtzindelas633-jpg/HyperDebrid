@@ -10,7 +10,7 @@ import weakref
 from fastapi import HTTPException, Response
 from starlette.responses import StreamingResponse
 
-from .search import episode_match
+from .matching import select
 
 MB = 1024**2
 
@@ -36,22 +36,6 @@ def byte_range(value, size):
     if a > b:
         raise error
     return a, b
-
-
-def select(files, choice):
-    videos = [
-        f
-        for f in files
-        if f["name"].lower().endswith((".mkv", ".mp4"))
-        and f["size"]
-        and not re.search(r"(?i)\bsample\b", f["name"])
-        and episode_match(f["path"], choice.get("episode"))
-    ]
-    if choice.get("idx") is not None:
-        videos = [f for f in videos if f["index"] == choice["idx"]]
-    if not videos:
-        raise ValueError
-    return max(videos, key=lambda f: f["size"])
 
 
 def window(rate, demand, jitter):
@@ -136,12 +120,12 @@ async def probe(job, file, path):
     videos = json.loads(stdout).get("streams", [])
     if (
         not videos
-        or videos[0].get("height") != 1080
+        or not 720 < videos[0].get("height", 0) <= 1080
         or videos[0].get("width") != 1920
         or videos[0].get("codec_name") not in ("h264", "hevc", "av1")
     ):
         raise ValueError
-    job.probes[idx] = videos[0]["height"]
+    job.probes[idx] = 1080
     return job.probes[idx]
 
 
@@ -194,7 +178,9 @@ class HyperStream:
                         or j.state != "cached"
                         or time.time() - j.last >= 30
                     ):
-                        j = self.engine.add(choice["hash"], uid, choice.get("trackers"))
+                        j = self.engine.add(
+                            choice["hash"], uid, choice.get("trackers"), choice
+                        )
                     j.readers += 1
                     try:
                         phase = "metadados"
@@ -214,6 +200,7 @@ class HyperStream:
                             float(os.getenv("START_TIMEOUT", "75"))
                         ):
                             f = select(j.files, choice)
+                            self.engine.focus(j, f)
                             if j.state != "cached" and len(j.files) > 1:
                                 j.handle.file_priority(f["index"], 7)
                             root = (self.engine.storage / j.key).resolve()
@@ -229,6 +216,7 @@ class HyperStream:
                             a, b = byte_range(value, f["size"])
                             await buffer(j, f, a, min(b - a + 1, MB), 4 * MB)
                         j.diag.pop("playback", None)
+                        j.failures.pop(tuple(choice.get("episode") or []), None)
                         self.s.verify(tid, sig)
                         if not ticket["selected"]:
                             self.s.sql(
@@ -255,7 +243,12 @@ class HyperStream:
                         return response
                     except (TimeoutError, OSError, ValueError, RuntimeError) as exc:
                         j.diag["playback"] = phase + " • " + type(exc).__name__
-                        self.s.event("Fonte indisponível ou vídeo incompatível")
+                        self.s.event(
+                            f"Falha em {phase} • {j.key[:10]} • {type(exc).__name__}"
+                        )
+                        j.failures[tuple(choice.get("episode") or [])] = int(
+                            time.time()
+                        )
                         self.record(uid, choice.get("title", "Magnet"), j, 0, True)
                     finally:
                         if not handed_off:

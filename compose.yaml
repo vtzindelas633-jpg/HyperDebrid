@@ -1,7 +1,7 @@
 services:
   hyperdebrid:
     build: .
-    image: hyperdebrid:1.2.0
+    image: hyperdebrid:2.0.0
     init: true
     restart: unless-stopped
     read_only: true
@@ -17,6 +17,15 @@ services:
     environment:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
       COMET_URLS: ${COMET_URLS:-http://comet:8000}
+      TITLE_URLS: ${TITLE_URLS-https://v3-cinemeta.strem.io}
+      SCRAPE_JACKETT: ${SCRAPE_JACKETT:-false}
+      JACKETT_URL: ${JACKETT_URL:-http://jackett:9117}
+      JACKETT_API_KEY: ${JACKETT_API_KEY:-}
+      JACKETT_INDEXERS: ${JACKETT_INDEXERS:-[]}
+      SCRAPE_PROWLARR: ${SCRAPE_PROWLARR:-false}
+      PROWLARR_URL: ${PROWLARR_URL:-http://prowlarr:9696}
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY:-}
+      PROWLARR_INDEXERS: ${PROWLARR_INDEXERS:-[]}
       MAX_DOWNLOADS: ${MAX_DOWNLOADS:-3}
       MAX_STREAMS: ${MAX_STREAMS:-8}
       MAX_JOBS: ${MAX_JOBS:-128}
@@ -25,7 +34,7 @@ services:
       UPLOAD_KB: ${UPLOAD_KB:-1024}
       START_TIMEOUT: ${START_TIMEOUT:-75}
       METADATA_TIMEOUT: ${METADATA_TIMEOUT:-60}
-      ARCHIVE_ITEMS: ${ARCHIVE_ITEMS-tt1254207=big_buck_bunny_1080p_stereo}
+      ARCHIVE_ITEMS: ${ARCHIVE_ITEMS-tt1254207=big_buck_bunny_1080p_stereo tt1727587=sintel_202604 tt2285752=Tears-of-Steel tt0807840=elephants_dream.2006en1920x1080.10bit.flac.5.1}
       READ_TIMEOUT: ${READ_TIMEOUT:-60}
       STALL_SECONDS: ${STALL_SECONDS:-90}
       RESERVE_MB: ${RESERVE_MB:-1024}

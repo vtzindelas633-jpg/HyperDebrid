@@ -6,8 +6,11 @@ import time
 from collections import OrderedDict
 
 import httpx
+from fastapi import HTTPException
 
-from .engine import HASH
+from .catalog import Catalog, failure
+from .engine import HASH, infohash
+from .matching import episode_match, select
 from .sources import tracker_hints
 from .state import GiB
 
@@ -21,7 +24,10 @@ def labels(title):
     resolutions = [
         p
         for p, pattern in [
-            (1080, "1080p|full hd|1920x1080"),
+            (
+                1080,
+                "1080p|full ?hd|fhd|1920 ?[x×] ?(?:1080|10[0-7][0-9]|[89][0-9]{2}|7[3-9][0-9])",
+            ),
         ]
         if has(pattern)
     ]
@@ -64,37 +70,70 @@ def labels(title):
     return dict(res=resolutions[0], language=language, tags=tags)
 
 
-def episode_match(name, episode, strict=True):
-    if not episode:
-        return True
-    pairs = re.findall(
-        r"(?i)(?:s(\d{1,3})[ ._-]*e(\d{1,4})|(?<!\d)(\d{1,3})x(\d{1,4})(?!\d))", name
-    )
-    pairs = [
-        (int(a or c), int(b or d)) for a, b, c, d in pairs if not (c and len(c) > 2)
-    ]
-    return tuple(episode) in pairs if pairs else not strict
+def parse(item, episode, reasons=None):
+    def reject(reason):
+        if reasons is not None:
+            reasons.append(reason)
 
-
-def parse(item, episode):
     if not isinstance(item, dict):
-        return
-    key = str(item.get("infoHash", "")).lower()
+        return reject("Registro inválido")
+    if item.get("_match") is False:
+        return reject("Título, ano ou IMDb divergente")
     hints = item.get("behaviorHints")
-    if not HASH.fullmatch(key) or not isinstance(hints, dict):
-        return
-    title = hints.get("filename")
-    if (
-        not isinstance(title, str)
-        or len(title) > 512
-        or not episode_match(title, episode, False)
-    ):
-        return
-    metadata = labels(title + " " + str(item.get("name", "")))
+    if not isinstance(hints, dict):
+        hints = {}
+    key = str(item.get("infoHash") or item.get("InfoHash") or "").strip().lower()
+    if not HASH.fullmatch(key):
+        try:
+            key = infohash(
+                str(
+                    item.get("magnetUrl")
+                    or item.get("MagnetUri")
+                    or item.get("url")
+                    or ""
+                )
+            )
+        except HTTPException:
+            return reject("Sem hash BTIH ou magnet válido")
+    desc = str(item.get("description") or "")[:1024]
+    fields = [
+        hints.get("filename"),
+        item.get("Title"),
+        item.get("title"),
+        item.get("filename"),
+        desc.split("\n")[0],
+        item.get("name"),
+    ]
+    title = next(
+        (
+            v.strip()
+            for v in fields
+            if isinstance(v, str)
+            and v.strip()
+            and "://" not in v
+            and "magnet:?" not in v
+        ),
+        "",
+    )
+    if not title or len(title) > 512:
+        return reject("Nome ausente ou excessivo")
+    if not episode_match(title, episode, False):
+        return reject("Temporada ou episódio divergente")
+    if re.search(r"(?i)\bsample\b", title):
+        return reject("Amostra")
+    context = " ".join(str(v)[:512] for v in fields + [item.get("resolution")] if v)
+    pixels = item.get("_pixels")
+    if isinstance(pixels, tuple):
+        w, h = pixels
+        if w != 1920 or not 720 < h <= 1080:
+            return reject(f"Dimensões do catálogo {w}×{h}")
+        context += " 1080p"
+    metadata = labels(context)
     if not metadata:
-        return
-    seeds = re.search(r"👤\s*(\d{1,9})", str(item.get("description", "")))
-    size = hints.get("videoSize")
+        return reject("Resolução incompatível ou sem indicação de Full HD")
+    seeds = re.search(r"👤\s*(\d{1,9})", desc)
+    number = item.get("Seeders", item.get("seeders"))
+    size = hints.get("videoSize") or item.get("size") or item.get("Size")
     idx = item.get("fileIdx")
     return dict(
         hash=key,
@@ -102,14 +141,28 @@ def parse(item, episode):
         title=title,
         episode=episode,
         idx=idx if type(idx) is int and idx >= 0 else None,
-        seeds=int(seeds[1]) if seeds else None,
+        seeds=number
+        if type(number) is int and number >= 0
+        else int(seeds[1])
+        if seeds
+        else None,
         size=size if type(size) is int and 0 < size < 2**60 else 0,
         **metadata,
     )
 
 
+def cached_file(job, row):
+    return bool(
+        job
+        and (
+            job.state == "cached"
+            or (row.get("idx") is not None and row["idx"] in job.complete)
+        )
+    )
+
+
 def score(row, profile, job, history):
-    cached = job and job.state == "cached"
+    cached = cached_file(job, row)
     seeds = row["seeds"] or 0
     size = row["size"] / GiB
     # Throughput relative to size, using a seed-count heuristic only without measurements.
@@ -151,6 +204,12 @@ class Search:
         self.cache = OrderedDict()
         self.pending = {}
         self.status = {}
+        self.catalog = Catalog(state, self.client)
+        self.reports = OrderedDict()
+        self.latest = None
+        state.sql(
+            "CREATE TABLE IF NOT EXISTS hyper_cache(mid TEXT PRIMARY KEY,created INTEGER,rows TEXT)"
+        )
 
     async def query(self, index, kind, mid):
         start = time.monotonic()
@@ -183,68 +242,208 @@ class Search:
                         ts=int(time.time()),
                     )
                     return rows[:500]
-                except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
+                except (
+                    httpx.HTTPError,
+                    TimeoutError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                ) as exc:
+                    problem = failure(exc)
                     if attempt < 2:
                         await asyncio.sleep(0.15 * 2**attempt)
-        self.status[index] = dict(ok=False, ts=int(time.time()))
+        self.status[index] = dict(ok=False, error=problem, ts=int(time.time()))
         self.s.event(f"Comet {index + 1} indisponível")
         return []
 
     async def fetch(self, kind, mid):
         episode = [int(x) for x in mid.split(":")[1:]]
-        groups = await asyncio.gather(
-            self.engine.sources.catalog(mid),
-            *(
-                self.query(i, kind, mid)
-                for i in self.s.options["enabled"]
-                if i < len(self.s.providers)
-            ),
+        errors = {}
+        sources = self.engine.sources
+        indexes = [i for i in self.s.options["enabled"] if i < len(self.s.providers)]
+        local, extras, *providers = await asyncio.gather(
+            sources.catalog(mid),
+            self.catalog.supplement(kind, mid, sources, errors),
+            *(self.query(i, kind, mid) for i in indexes),
         )
+        groups = {
+            "Catálogo autorizado": local,
+            **{
+                f"Comet {i + 1}": group
+                for i, group in zip(indexes, providers, strict=True)
+            },
+            **extras,
+        }
+        if mid in sources.errors:
+            errors["Archive"] = sources.errors[mid]
+        for i in indexes:
+            if not self.status[i]["ok"]:
+                errors[f"Comet {i + 1}"] = self.status[i]["error"]
         unique = {}
-        for group in groups:
-            for item in group:
-                row = parse(item, episode)
+        drops = []
+        for provider, group in groups.items():
+            for n, item in enumerate(group, 1):
+                reasons = []
+                row = parse(item, episode, reasons)
                 if not row:
+                    drops.append([provider, n, reasons[0]])
                     continue
-                source = self.engine.sources.entries.get(row["hash"])
+                key = row["hash"]
+                source = sources.entries.get(key)
                 row["archive"] = bool(source and source.item)
-                if row["hash"] in unique:
-                    prev = unique[row["hash"]]
-                    prev["trackers"] = row["trackers"] = sorted(
-                        set(row["trackers"] + prev["trackers"])
-                    )
-                    if source:
-                        if row["seeds"] is not None:
-                            prev["seeds"] = max(row["seeds"], prev["seeds"] or 0)
+                row["provider"] = provider
+                row["number"] = n
+                if source and episode:
+                    try:
+                        f = select(
+                            [
+                                dict(index=i, path=name, name=name, size=size)
+                                for i, name, size in source.videos
+                            ],
+                            dict(episode=episode),
+                        )
+                    except ValueError:
+                        drops.append([provider, n, "Episódio ausente nos metadados"])
                         continue
-                if row["hash"] not in unique or (row["seeds"] or 0) > (
-                    unique[row["hash"]]["seeds"] or 0
-                ):
-                    unique[row["hash"]] = row
-        ttl = self.s.options["ttl"] if unique else 10
-        if (
-            not unique
-            and mid in self.cache
-            and self.cache[mid][0] + 30 > time.monotonic()
-        ):
-            return
-        self.cache[mid] = (time.monotonic() + ttl, list(unique.values())[:150])
+                    row.update(idx=f["index"], size=f["size"], title=f["name"])
+                if key in unique:
+                    prev = unique[key]
+                    prev["trackers"] = sorted(set(row["trackers"] + prev["trackers"]))
+                    if row["seeds"] is not None:
+                        prev["seeds"] = max(row["seeds"], prev["seeds"] or 0)
+                    drops.append([provider, n, "Hash repetido"])
+                    continue
+                unique[key] = row
+        saved = self.s.sql(
+            "SELECT created,rows FROM hyper_cache WHERE mid=?", (mid,)
+        ).fetchone()
+        if saved:
+            for row in json.loads(saved["rows"]):
+                key = row["hash"]
+                if key not in unique and cached_file(self.engine.jobs.get(key), row):
+                    row["provider"] = "Cache local"
+                    unique[key] = row
+        ordered = sorted(
+            unique.values(),
+            key=lambda r: score(r, "h264", self.engine.jobs.get(r["hash"]), {}),
+            reverse=True,
+        )
+        for row in ordered[150:]:
+            drops.append([row["provider"], row["number"], "Limite de 150 candidatos"])
+        rows = ordered[:150]
+        if rows:
+            self.s.sql(
+                "INSERT OR REPLACE INTO hyper_cache VALUES(?,?,?)",
+                (mid, int(time.time()), json.dumps(rows)),
+            )
+            self.s.sql(
+                "DELETE FROM hyper_cache WHERE mid IN (SELECT mid FROM hyper_cache ORDER BY created DESC LIMIT -1 OFFSET 128)"
+            )
+        self.reports[mid] = dict(
+            id=mid,
+            ts=int(time.time()),
+            counts={k: len(v) for k, v in groups.items()},
+            errors=errors,
+            drops=drops,
+        )
+        self.reports.move_to_end(mid)
+        if len(self.reports) > 64:
+            self.reports.popitem(last=False)
+        ttl = self.s.options["ttl"] if rows else 10
+        self.cache[mid] = (time.monotonic() + ttl, rows)
+        self.cache.move_to_end(mid)
         if len(self.cache) > 64:
             self.cache.popitem(last=False)
 
-    async def streams(self, kind, mid, user):
+    def evaluate(self, mid):
+        report = self.reports.get(mid, {})
+        drops = list(report.get("drops", []))
+        viable = []
+        availability = []
+        for row in self.cache.get(mid, (0, []))[1]:
+            j = self.engine.jobs.get(row["hash"])
+            reason = None
+            if j and j.files:
+                try:
+                    file = select(j.files, row)
+                    row["idx"] = file["index"]
+                except ValueError:
+                    reason = "Arquivo ou episódio ausente no torrent"
+            cached = cached_file(j, row)
+            if (
+                j
+                and not cached
+                and (
+                    j.state == "failed"
+                    or time.time() - j.failures.get(tuple(row.get("episode") or []), 0)
+                    < 45
+                )
+            ):
+                reason = j.reason or j.diag.get("playback") or "Falha recente"
+            if (
+                not cached
+                and row["seeds"] == 0
+                and not row.get("archive")
+                and not (j and (j.peers or j.done))
+            ):
+                reason = "Zero seeders informados e sem dados locais"
+            if reason:
+                drops.append([row["provider"], row["number"], reason])
+                continue
+            viable.append(row)
+            availability.append(
+                dict(
+                    hash=row["hash"][:12],
+                    provider=row["provider"],
+                    status="Cache"
+                    if cached
+                    else "Transferindo"
+                    if j and (j.speed or j.web_rate)
+                    else "Sob demanda",
+                    metadata=bool(
+                        (j and j.files) or row["hash"] in self.engine.sources.entries
+                    ),
+                    peers=j.peers if j else None,
+                    seeds=row["seeds"],
+                )
+            )
+        self.latest = dict(
+            report,
+            drops=drops,
+            available=availability,
+            accepted=len(viable),
+            shown=min(24, len(viable)),
+        )
+        return viable
+
+    def summary(self):
+        if not self.latest:
+            return None
+        r = self.latest
+        return dict(
+            id=r["id"],
+            raw=sum(r["counts"].values()),
+            shown=r["shown"],
+            dropped=len(r["drops"]),
+            errors=len(r["errors"]),
+        )
+
+    async def load(self, kind, mid, force=False):
         now = time.monotonic()
         existing = self.cache.get(mid)
-        if not existing or existing[0] < now:
+        if force or not existing or existing[0] < now:
             if mid not in self.pending:
                 self.pending[mid] = asyncio.create_task(self.fetch(kind, mid))
                 self.pending[mid].add_done_callback(
                     lambda _: self.pending.pop(mid, None)
                 )
-            if not existing or not existing[1] or existing[0] + 30 < now:
+            if force or not existing or not existing[1] or existing[0] + 30 < now:
                 await asyncio.shield(self.pending[mid])
             elif mid in self.cache:
                 self.cache.move_to_end(mid)
+
+    async def streams(self, kind, mid, user):
+        await self.load(kind, mid)
         history = dict(
             self.s.sql(
                 "SELECT hash,(1.0+sum(1-failed))/(2+count(*)) FROM history GROUP BY hash"
@@ -252,10 +451,11 @@ class Search:
         )
         jobs = self.engine.jobs
         ranked = sorted(
-            self.cache.get(mid, (0, []))[1],
+            self.evaluate(mid),
             key=lambda row: score(row, user["profile"], jobs.get(row["hash"]), history),
             reverse=True,
         )[:24]
+        self.latest["shown"] = len(ranked)
         streams = []
         self.s.sql("BEGIN")
         try:
@@ -267,7 +467,7 @@ class Search:
                     and all(other[k] == row[k] for k in ("res", "language", "tags"))
                 ][:2]
                 j = jobs.get(row["hash"])
-                cached = j and j.state == "cached"
+                cached = cached_file(j, row)
                 detail = " | ".join(filter(None, [row["language"], *row["tags"]]))
                 if "PT-BR" in detail:
                     detail = "🇧🇷 " + detail

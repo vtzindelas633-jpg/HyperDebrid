@@ -75,7 +75,17 @@ def commands(cfg, ip):
         UPLOAD_KB="256",
         COMET_URLS=cfg.get("COMET_URLS", "http://127.0.0.1:18080"),
     )
+    for provider in ("JACKETT", "PROWLARR"):
+        for key in (
+            "SCRAPE_" + provider,
+            provider + "_INDEXERS",
+            provider + "_API_KEY",
+            provider + "_URL",
+        ):
+            if key in cfg:
+                hd[key] = cfg[key]
     for name in (
+        "TITLE_URLS",
         "TRACKERS",
         "ARCHIVE_ITEMS",
         "START_TIMEOUT",

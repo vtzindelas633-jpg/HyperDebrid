@@ -72,7 +72,7 @@ class State:
             CREATE TABLE IF NOT EXISTS history(ts INTEGER, uid TEXT, name TEXT, hash TEXT, bytes INTEGER, failed INTEGER);
             CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, value TEXT);
         """)
-        row = self.sql("SELECT value FROM settings").fetchone()
+        row = self.sql("SELECT value FROM settings WHERE id=1").fetchone()
         self.options = (
             json.loads(row[0])
             if row

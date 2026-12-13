@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -15,7 +16,7 @@ import libtorrent as lt
 
 MIB = 1024**2
 ITEM = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,160}")
-DEFAULT_ARCHIVE = "tt1254207=big_buck_bunny_1080p_stereo"
+DEFAULT_ARCHIVE = "tt1254207=big_buck_bunny_1080p_stereo tt1727587=sintel_202604 tt2285752=Tears-of-Steel tt0807840=elephants_dream.2006en1920x1080.10bit.flac.5.1"
 # Only exact endpoints from this list may be learned from an untrusted release.
 PUBLIC_TRACKERS = frozenset(
     (
@@ -121,7 +122,7 @@ def metainfo(data, item=""):
         ):
             raise ValueError("Caminho inválido")
         if path.suffix.lower() in (".mp4", ".mkv"):
-            videos.append((i, path.name, fs.file_size(i)))
+            videos.append((i, str(path) if not item else path.name, fs.file_size(i)))
     # Drop all network fields. Never import nodes, url-list, httpseeds, xs or peers.
     raw = lt.bdecode(data)
     hints = [raw.get(b"announce", b"")]
@@ -146,6 +147,9 @@ class Sources:
         )
         self.entries = {}
         self.local = {}
+        self.unmapped = []
+        self.errors = {}
+        self.dimensions = {}
         self.archives = {}
         self.loaded = set()
         self.limit = asyncio.Semaphore(3)
@@ -167,12 +171,23 @@ class Sources:
                 budget -= len(entry.info)
                 self.entries[key] = entry
                 mid = path.name.split(".")[0]
-                self.local.setdefault(mid, []).append(key)
+                if re.fullmatch(r"tt[0-9]{7,10}(:[0-9]+){0,2}", mid):
+                    self.local.setdefault(mid, []).append(key)
+                else:
+                    self.unmapped.append(key)
             except (OSError, RuntimeError, ValueError, TypeError, KeyError):
                 state.event("Arquivo .torrent inválido")
-        for pair in os.getenv("ARCHIVE_ITEMS", DEFAULT_ARCHIVE).split():
+        row = state.sql("SELECT value FROM settings WHERE id=3").fetchone()
+        self.configure(row[0] if row else "")
+
+    def configure(self, custom):
+        self.custom = custom
+        self.archives.clear()
+        for pair in (
+            os.getenv("ARCHIVE_ITEMS", DEFAULT_ARCHIVE) + " " + custom
+        ).split():
             mid, _, item = pair.partition("=")
-            if re.fullmatch(r"tt\d{7,10}(:\d+:\d+)?", mid) and ITEM.fullmatch(item):
+            if re.fullmatch(r"tt\d{7,10}(:\d+){0,2}", mid) and ITEM.fullmatch(item):
                 self.archives.setdefault(mid, []).append(item)
 
     async def get(self, relative, start=None, end=None, total=None):
@@ -217,9 +232,45 @@ class Sources:
                     return bytes(data)
         raise ValueError("Excesso de redirecionamentos")
 
+    async def dimensions_for(self, key, entry):
+        # Archive derivatives can retain 1080p in the filename despite downscaling.
+        if entry.item == "big_buck_bunny_1080p_stereo":
+            return
+        async with (
+            self.limit,
+            asyncio.timeout(5),
+            self.client.stream(
+                "GET",
+                f"https://archive.org/metadata/{entry.item}",
+                follow_redirects=False,
+            ) as response,
+        ):
+            response.raise_for_status()
+            body = bytearray()
+            async for block in response.aiter_bytes(65536):
+                if len(body) + len(block) > 2 * MIB:
+                    raise ValueError
+                body.extend(block)
+            files = json.loads(body)["files"]
+        sizes = {
+            (x.get("name"), str(x.get("size"))): x
+            for x in files
+            if isinstance(x, dict) and isinstance(x.get("name"), str)
+        }
+        for i, name, size in entry.videos:
+            record = sizes.get((name, str(size)), {})
+            if (
+                str(record.get("width", "")).isdigit()
+                and str(record.get("height", "")).isdigit()
+            ):
+                self.dimensions[key, i] = (int(record["width"]), int(record["height"]))
+
     async def catalog(self, mid):
-        keys = list(self.local.get(mid, []))
-        for item in self.archives.get(mid, [])[:8]:
+        parts = mid.split(":")
+        aliases = [":".join(parts[:i]) for i in range(len(parts), 0, -1)]
+        keys = [key for name in aliases for key in self.local.get(name, [])]
+        self.errors.pop(mid, None)
+        for item in [v for name in aliases for v in self.archives.get(name, [])][:8]:
             if item not in self.loaded:
                 try:
                     async with asyncio.timeout(12):
@@ -227,6 +278,16 @@ class Sources:
                     key, entry = metainfo(data, item)
                     self.entries[key] = entry
                     self.loaded.add(item)
+                    try:
+                        await self.dimensions_for(key, entry)
+                    except (
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                        httpx.HTTPError,
+                    ) as exc:
+                        self.errors[mid] = "Dimensões • " + type(exc).__name__
                 except (
                     OSError,
                     RuntimeError,
@@ -235,6 +296,7 @@ class Sources:
                     KeyError,
                     httpx.HTTPError,
                 ) as exc:
+                    self.errors[mid] = type(exc).__name__
                     self.s.event(
                         "Archive • metadados indisponíveis • " + type(exc).__name__
                     )
@@ -242,7 +304,10 @@ class Sources:
             keys.extend(k for k, v in self.entries.items() if v.item == item)
         return [
             dict(
-                infoHash=k, fileIdx=i, behaviorHints=dict(filename=name, videoSize=size)
+                infoHash=k,
+                fileIdx=i,
+                _pixels=self.dimensions.get((k, i)),
+                behaviorHints=dict(filename=name, videoSize=size),
             )
             for k in keys
             for i, name, size in self.entries[k].videos
@@ -251,7 +316,7 @@ class Sources:
     async def pieces(self, j, first, last):
         # A piece can straddle multiple files. Always hash the entire piece.
         a = first * j.piece
-        b = min((last + 1) * j.piece, j.size)
+        b = min((last + 1) * j.piece, getattr(j, "total", 0) or j.size)
         data = bytearray()
         for f in j.files:
             start = max(a, f["offset"]) - f["offset"]

@@ -322,6 +322,7 @@ class Search:
             src.archives,
             src.local,
             src.unmapped,
+            os.getenv("WIKIDATA_TITLES"),
         ]
         return hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()
 
@@ -613,14 +614,19 @@ class Search:
             if saved:
                 remaining = self.s.options["ttl"] - (time.time() - saved[0])
                 if remaining >= -30:
+                    stored = json.loads(saved[1])
                     rows = [
                         r
-                        for r in json.loads(saved[1])
+                        for r in stored
                         if not r.get("archive")
                         or r["hash"] in self.engine.sources.entries
                         or cached_file(self.engine.jobs.get(r["hash"]), r)
                     ]
                     if rows:
+                        if len(rows) < len(stored):
+                            remaining = (
+                                0  # Refresh missing Archive metadata in background.
+                            )
                         existing = (now + remaining, rows)
                         self.cache[mid] = existing
                         self.reports[mid] = dict(

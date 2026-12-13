@@ -435,6 +435,7 @@ def create(session_factory=None):
         )
         s.sql("INSERT OR REPLACE INTO provider_settings VALUES(3,?)", (body.archive,))
         cat.selected = body.selected
+        cat.cooldown.clear()
         e.sources.configure(body.archive)
         search.cache.clear()
         s.sql("DELETE FROM search_scope")
@@ -457,6 +458,8 @@ def create(session_factory=None):
     async def settings(body: Options):
         if any(i < 0 or i >= len(s.providers) for i in body.enabled):
             raise HTTPException(400, "Comet desconhecido")
+        if search.pending and sorted(set(body.enabled)) != s.options["enabled"]:
+            raise HTTPException(409, "Aguarde a busca em andamento")
         body.enabled = sorted(set(body.enabled))
         s.options = body.model_dump()
         s.sql("INSERT OR REPLACE INTO settings VALUES(1,?)", (json.dumps(s.options),))

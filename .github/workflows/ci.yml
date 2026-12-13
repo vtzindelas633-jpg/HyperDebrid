@@ -32,6 +32,15 @@ jobs:
           for f in scripts/*.sh; do bash -n "$f"; done
       - name: Testar unidade, transferência e persistência
         run: python -m pytest -q tests/test_unit.py tests/test_engine.py tests/test_cloud.py tests/test_sources.py tests/test_recovery.py tests/test_hypersearch.py
+      - name: Verificar transporte Silo e contingência com seeder local
+        run: |
+          mkdir "$RUNNER_TEMP/silo"
+          bash scripts/silo.sh install "$RUNNER_TEMP/silo"
+          export TEST_SILO="$RUNNER_TEMP/silo/server" PYTHONPATH=.
+          video="$RUNNER_TEMP/Teste.1080p.mp4"
+          ffmpeg -v error -f lavfi -i testsrc2=size=1920x1080:rate=24 -t 4 -c:v libx264 -threads 2 -preset ultrafast -movflags +faststart "$video"
+          python tests/hybrid_live.py "$video" silo
+          python tests/hybrid_live.py "$video" kill
       - name: Testar os clientes originais e os conectores de busca
         run: |
           git clone https://github.com/g0ldyy/comet.git "$RUNNER_TEMP/comet"

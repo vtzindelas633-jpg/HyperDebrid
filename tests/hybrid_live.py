@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -24,7 +25,11 @@ def measure(root, video, mode):
     sd = root / "silo"
     sd.mkdir()
     if mode != "lt":
-        os.link(os.environ["TEST_SILO"], sd / "server")
+        try:
+            os.link(os.environ["TEST_SILO"], sd / "server")
+        except OSError:
+            shutil.copy(os.environ["TEST_SILO"], sd / "server")
+        (sd / "verified").touch()
     os.environ.update(
         DATA_DIR=str(root),
         SILO_ENABLED=str(mode != "lt").lower(),
@@ -147,6 +152,47 @@ def measure(root, video, mode):
             job = e.jobs[key]
             print("diagnostics", job.diag, flush=True)
             assert first.stdout.count(b"\n0,") == 1
+            # Optional paced playback. Fail on decoding errors or a stuck reader.
+            if seconds := int(os.getenv("PACED_SECONDS", "0")):
+                began = time.perf_counter()
+                decoded = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-nostdin",
+                        "-xerror",
+                        "-loglevel",
+                        "error",
+                        "-threads",
+                        "2",
+                        "-re",
+                        "-i",
+                        link,
+                        "-t",
+                        str(seconds),
+                        "-map",
+                        "0:v:0",
+                        "-progress",
+                        "pipe:1",
+                        "-f",
+                        "null",
+                        "-",
+                    ],
+                    capture_output=True,
+                    timeout=seconds + 30,
+                )
+                stamps = [
+                    int(row.split(b"=")[1])
+                    for row in decoded.stdout.splitlines()
+                    if row.startswith(b"out_time_us=")
+                ]
+                assert decoded.returncode == 0 and stamps[-1] >= (seconds - 0.2) * 1e6
+                print(
+                    "PACED",
+                    mode,
+                    seconds,
+                    round(time.perf_counter() - began, 3),
+                    stamps[-1],
+                )
             digest = hashlib.sha256()
             gaps = []
             before = time.perf_counter()

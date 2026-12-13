@@ -211,3 +211,81 @@ def test_wizard(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_early_and_persistent_results(tmp_path, monkeypatch):
+    """Controlled HTTP providers, one delayed and one returning 503."""
+    import time
+    from collections import Counter
+
+    calls = Counter()
+    late = threading.Event()
+
+    class Provider(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split("/")[1]
+            calls[path] += 1
+            if path == "offline":
+                self.send_error(503)
+                return
+            if path == "b":
+                time.sleep(1.6)
+                late.set()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(
+                json.dumps(
+                    {
+                        "streams": [
+                            {"infoHash": path * 40, "title": "Curta.1080p.PT-BR.mp4"}
+                        ]
+                    }
+                ).encode()
+            )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PUBLIC_URL", "http://testserver")
+    monkeypatch.setenv(
+        "COMET_URLS",
+        ",".join(
+            f"http://127.0.0.1:{server.server_port}/{p}" for p in ("a", "b", "offline")
+        ),
+    )
+    monkeypatch.setenv("ARCHIVE_ITEMS", "")
+    monkeypatch.setenv("TITLE_URLS", "")
+    try:
+        with TestClient(create(local)) as c:
+            admin = {"Authorization": "Bearer " + (tmp_path / "ADMIN_KEY").read_text()}
+            key = c.post("/admin/keys", headers=admin, json={"name": "Teste"}).json()[
+                "key"
+            ]
+            path = f"/addon/{key}/stream/movie/tt9876543.json"
+            start = time.perf_counter()
+            with ThreadPoolExecutor(4) as pool:
+                counts = list(
+                    pool.map(lambda _: len(c.get(path).json()["streams"]), range(4))
+                )
+            print("COLD", time.perf_counter() - start, counts)
+            assert counts == [1] * 4 and not late.is_set()
+            assert late.wait(4)
+            for _ in range(30):
+                time.sleep(0.05)
+                if len(c.get(path).json()["streams"]) == 2:
+                    break
+            start = time.perf_counter()
+            assert len(c.get(path).json()["streams"]) == 2
+            print("HOT", time.perf_counter() - start)
+        with TestClient(create(local)) as c:
+            start = time.perf_counter()
+            assert len(c.get(path).json()["streams"]) == 2
+            print("RESTART", time.perf_counter() - start, calls)
+            assert calls == {"a": 1, "b": 1, "offline": 1}
+            c.get(path.replace("9876543", "9876544"))
+            c.get(path.replace("9876543", "9876545"))
+            c.get(path.replace("9876543", "9876546"))
+            assert calls["offline"] == 3
+    finally:
+        server.shutdown()
+        server.server_close()

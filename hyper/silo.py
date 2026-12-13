@@ -20,6 +20,7 @@ class Silo:
         self.enabled = (
             os.getenv("SILO_ENABLED", "").lower() == "true"
             and (self.root / "server").is_file()
+            and (self.root / "verified").is_file()
         )
         self.client = None
         self.pid = None

@@ -31,8 +31,10 @@ rm -f data/stop data/ready data/recovery.json
 source scripts/host.sh
 prepare_host
 mkdir -p data/silo
-rm -f data/silo/request data/silo/restart data/silo/running
-if ! bash scripts/silo.sh install; then
+rm -f data/silo/request data/silo/restart data/silo/running data/silo/verified
+if bash scripts/silo.sh install; then
+    touch data/silo/verified
+else
     echo 'Silo.3 indisponível. O libtorrent continua ativo.'
 fi
 host_loop &

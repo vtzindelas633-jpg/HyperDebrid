@@ -361,3 +361,86 @@ def test_recovery_busy_queue(tmp_path, monkeypatch):
             state.db.close()
 
     asyncio.run(exercise())
+
+
+def test_metadata_budget_and_disconnect(tmp_path, monkeypatch):
+    import asyncio
+
+    from hyper.engine import Engine
+    from hyper.state import State
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MAX_DOWNLOADS", "1")
+    state = State()
+    e = Engine(state, local())
+    try:
+        choice = {"hash": "d" * 40, "res": 1080}
+        e.warm(choice, "test")
+        warm = e.jobs[choice["hash"]]
+        assert warm.scouting and warm.handle.status().upload_mode
+        warm.warm_until = time.monotonic() - 1
+        e.tick()
+        assert warm.handle.status().paused and not warm.scouting
+        e.scout_limit = 2
+        for key in "abc":
+            job = e.add(key * 40, "test", [], dict(hash=key * 40, res=1080))
+            job.readers += 1
+        e.tick()
+        assert sum(j.scouting for j in e.jobs.values()) == 2
+        assert all(j.handle.status().upload_mode for j in e.jobs.values())
+    finally:
+        asyncio.run(e.close())
+        state.db.close()
+
+
+def test_global_deadline(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PREPARE_TIMEOUT", "0.9")
+    monkeypatch.setenv("MAX_DOWNLOADS", "1")
+    app = create(local)
+    with TestClient(app) as c:
+        admin = {"Authorization": "Bearer " + (tmp_path / "ADMIN_KEY").read_text()}
+        token = c.post("/admin/keys", headers=admin, json={"name": "TV"}).json()["key"]
+        uid = c.get(
+            "/v0/store/user", headers={"Authorization": "Bearer " + token}
+        ).json()["data"]["id"]
+        e = app.state.engine
+        link = c.portal.call(
+            e.s.ticket, uid, [dict(hash=k * 40, res=1080) for k in "abc"]
+        )
+        start = time.monotonic()
+        assert c.get(link).status_code == 503
+        assert time.monotonic() - start < 2
+        assert len(e.jobs) == 2
+        assert all(not j.readers and j.handle.status().paused for j in e.jobs.values())
+
+
+def test_network_rebind(tmp_path, monkeypatch):
+    import asyncio
+
+    from hyper.engine import Engine
+    from hyper.state import State
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    s = State()
+    engine = Engine(s, local())
+    try:
+        j = engine.add("a" * 40, "u")
+        engine.tick()
+        for ip in ["127.0.0.2", "127.0.0.1"]:
+            monkeypatch.setattr("hyper.engine.lan_address", lambda ip=ip: ip)
+            engine.reconnect(time.monotonic())
+            wait_for(
+                lambda ip=ip: (
+                    engine.session.get_settings()["listen_interfaces"] == ip + ":6882"
+                    and engine.session.listen_port() == 6882
+                )
+            )
+            assert j.handle.is_valid()
+        for _ in range(5):
+            engine.dht_nodes = 0
+            engine.reconnect(engine.next_rebind + 1)
+        assert engine.rebinds == 3
+    finally:
+        asyncio.run(engine.close())
+        s.db.close()

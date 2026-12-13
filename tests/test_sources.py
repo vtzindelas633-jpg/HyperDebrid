@@ -114,3 +114,92 @@ def test_archive_survives_result_limit():
         results + [archive], key=lambda row: score(row, "h264", None, {}), reverse=True
     )
     assert ranked[0] == archive
+
+
+def test_slow_piece_boundary_and_interruption(tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+
+    from hyper.sources import Sources
+
+    block = 16384
+    payload = b"v" * (2 * block)
+    info = {
+        b"name": b"test.1080p.mp4",
+        b"length": len(payload),
+        b"piece length": block,
+        b"pieces": hashlib.sha1(payload[:block], usedforsecurity=False).digest() * 2,
+    }
+    params = lt.add_torrent_params()
+    params.ti = lt.torrent_info({b"info": info})
+    params.save_path = str(tmp_path)
+    session = local()
+    handle = session.add_torrent(params)
+    job = SimpleNamespace(
+        piece=block,
+        total=len(payload),
+        handle=handle,
+        web_bytes=0,
+        files=[
+            dict(offset=0, size=100, path="a"),
+            dict(offset=100, size=len(payload) - 100, path="b"),
+        ],
+    )
+
+    async def run():
+        source = Sources.__new__(Sources)
+
+        async def interrupted(path, start, end, total, consume):
+            if path == "a":
+                consume(payload[:100])
+                return
+            consume(payload[100:block])
+            assert job.web_bytes == block
+            await asyncio.sleep(0.05)
+            consume(b"wrong")
+            raise TimeoutError
+
+        source.get = interrupted
+        with pytest.raises(TimeoutError):
+            await source.pieces(job, 0, 1)
+        assert job.web_bytes == block
+
+        async def resume(path, start, end, total, consume):
+            assert start == block - 100
+            consume(payload[block:])
+
+        source.get = resume
+        await source.pieces(job, 1, 1)
+        assert job.web_bytes == len(payload)
+
+    asyncio.run(run())
+    wait_for(lambda: handle.status().is_seeding)
+
+
+def test_tiers():
+    from types import SimpleNamespace
+
+    from hyper.search import tier
+
+    job = SimpleNamespace(
+        state="downloading",
+        complete=set(),
+        web_bytes=0,
+        web_rate=0,
+        web_last=0,
+        diag={},
+        done=0,
+        speed=0,
+        files=[],
+    )
+    assert tier({}, job) == 0
+    assert tier({"archive": True}, job) == 1
+    job.done = job.speed = 100
+    assert tier({}, job) == 2
+    import time
+
+    job.web_last = time.monotonic()
+    job.web_bytes = 100
+    assert tier({}, job) == 3
+    job.state = "cached"
+    assert tier({}, job) == 4

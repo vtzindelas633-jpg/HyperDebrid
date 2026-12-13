@@ -196,7 +196,7 @@ class Sources:
             if re.fullmatch(r"tt\d{7,10}(:\d+){0,2}", mid) and ITEM.fullmatch(item):
                 self.archives.setdefault(mid, []).append(item)
 
-    async def get(self, relative, start=None, end=None, total=None):
+    async def get(self, relative, start=None, end=None, total=None, consume=None):
         if any(
             p in ("", ".", "..") or "\\" in p or "%" in p for p in relative.split("/")
         ):
@@ -231,11 +231,16 @@ class Sources:
                         ):
                             raise ValueError("Intervalo divergente")
                     data = bytearray()
+                    received = 0
                     async for block in r.aiter_raw(65536):
-                        if len(data) + len(block) > size:
+                        received += len(block)
+                        if received > size:
                             raise ValueError("Resposta excessiva")
-                        data.extend(block)
-                    if start is not None and len(data) != size:
+                        if consume is None:
+                            data.extend(block)
+                        else:
+                            consume(block)
+                    if start is not None and received != size:
                         raise ValueError("Resposta incompleta")
                     if start is not None and len(self.redirects) < 32:
                         self.redirects[relative] = url
@@ -334,21 +339,33 @@ class Sources:
         a = first * j.piece
         b = min((last + 1) * j.piece, getattr(j, "total", 0) or j.size)
         data = bytearray()
+        ti = j.handle.torrent_file()
+        index = first
+
+        def consume(block):
+            # Publish each hash-checked piece immediately, even for a slow
+            # multi-piece Range or a piece spanning multiple files.
+            nonlocal index
+            data.extend(block)
+            while index <= last:
+                size = min(j.piece, b - index * j.piece)
+                if len(data) < size:
+                    return
+                piece = bytes(data[:size])
+                del data[:size]
+                if hashlib.sha1(
+                    piece, usedforsecurity=False
+                ).digest() != ti.hash_for_piece(index):
+                    raise ValueError("Hash da peça divergente")
+                if not j.handle.have_piece(index):
+                    j.handle.add_piece(index, piece, 0)
+                    j.web_bytes += size
+                index += 1
+
         for f in j.files:
             start = max(a, f["offset"]) - f["offset"]
             end = min(b, f["offset"] + f["size"]) - f["offset"]
             if start < end:
-                data.extend(await self.get(f["path"], start, end - 1, f["size"]))
-        if len(data) != b - a:
+                await self.get(f["path"], start, end - 1, f["size"], consume)
+        if data or index != last + 1:
             raise ValueError("Peça incompleta")
-        ti = j.handle.torrent_file()
-        for i in range(first, last + 1):
-            pos = (i - first) * j.piece
-            piece = bytes(data[pos : pos + j.piece])
-            if hashlib.sha1(piece, usedforsecurity=False).digest() != ti.hash_for_piece(
-                i
-            ):
-                raise ValueError("Hash da peça divergente")
-            if not j.handle.have_piece(i):
-                j.handle.add_piece(i, piece, 0)
-                j.web_bytes += len(piece)

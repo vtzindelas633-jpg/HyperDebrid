@@ -303,13 +303,25 @@ class HyperStream:
         async def run(choice, delay):
             if delay:
                 await asyncio.sleep(delay)
-            return await self.candidate(
-                choice,
-                uid,
-                value,
-                held,
-                8 if len(choices) > 2 and choice is choices[0] else 60,
+            # Reserve time for a third equivalent source if the first stalls.
+            limit = (
+                9
+                if len(choices) > 2 and choice is choices[0]
+                else float(os.getenv("START_TIMEOUT", "75"))
             )
+            try:
+                async with asyncio.timeout(limit):
+                    return await self.candidate(choice, uid, value, held, limit)
+            except TimeoutError:
+                j = self.engine.jobs.get(choice["hash"])
+                if j and j in held:
+                    held.remove(j)
+                    j.readers -= 1
+                    self.engine.abandon(j)
+                    j.diag["playback"] = "Preparação sem resposta"
+                    j.failures[tuple(choice.get("episode") or [])] = int(time.time())
+                    self.record(uid, choice.get("title", "Magnet"), j, 0, True)
+                return None
 
         try:
             for n, choice in enumerate(choices[:2]):

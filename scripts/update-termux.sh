@@ -14,7 +14,7 @@ if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
        grep -Eq 'SOCK_DGRAM|lan_address' hyper/engine.py &&
        git diff --unified=0 HEAD -- hyper/engine.py | awk '
           /^---|^\+\+\+/ {next}
-          /^-/ && !/listen_interfaces|^-[[:space:]]*$/ {bad=1}
+          /^-/ && !/listen_interfaces|^-from [.]cloud import |^-[[:space:]]*$/ {bad=1}
           /^\+/ && /ip_filter|ssrf_mitigation|enable_dht|enable_lsd|allow_multiple_connections|tracker|subprocess|os[.]system/ {bad=1}
           END {exit bad}'; then
         local_dht=1

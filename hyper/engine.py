@@ -37,7 +37,7 @@ def infohash(value):
 
 
 def interface():
-    return f"{lan_address() or '0.0.0.0'}:6882"
+    return f"{lan_address() or '127.0.0.1'}:6882"
 
 
 def public_session():
@@ -128,6 +128,8 @@ class Job:
     flushed: asyncio.Event = field(default_factory=asyncio.Event)
     probes_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     web_cursor: int = 0
+    web_span: tuple = (0, -1)
+    last_seek: float = 0
     requested: int | None = None
     archive: str = ""
     announced: float = 0
@@ -146,7 +148,8 @@ class Job:
             magnet="magnet:?xt=urn:btih:" + self.key,
             files=self.files,
             private=False,
-            status=self.state,
+            status="queued" if self.state == "standby" else self.state,
+            standby=self.state == "standby",
             verified_files=sorted(self.complete),
             bytes=self.done,
             size=self.size,
@@ -369,6 +372,8 @@ class Engine:
             self.s.sql("INSERT INTO jobs VALUES(:hash,:added,:last,:info)", row)
         job = self.jobs[key]
         job.warm_until = 0
+        if job.state == "standby":
+            job.state = "queued"
         if not choice:
             self.commit_download(job)
         if (
@@ -482,7 +487,9 @@ class Engine:
 
     def reserved(self, exclude=None):
         return sum(
-            x.done if x.state in ("failed", "queued") else max(x.done, x.size)
+            x.done
+            if x.state in ("failed", "queued", "standby")
+            else max(x.done, x.size)
             for x in self.jobs.values()
             if x is not exclude
         )
@@ -587,7 +594,18 @@ class Engine:
             self.s.event("Web seed • " + j.diag["web"])
 
     def pump(self, j, now):
-        if not j.archive or j.web_task or now < j.web_retry or j.piece > 8 * MIB:
+        if not j.archive or now < j.web_retry or j.piece > 8 * MIB:
+            return
+        if j.web_task:
+            if (
+                j.readers == 1
+                and j.requested is not None
+                and now - j.last_seek > 1
+                and not j.web_span[0] <= j.requested <= j.web_span[1]
+                and not j.handle.have_piece(j.requested)
+            ):
+                j.last_seek = now
+                j.web_task.cancel()
             return
         total = (j.total + j.piece - 1) // j.piece
         first = j.requested if j.requested is not None else j.web_cursor
@@ -625,6 +643,11 @@ class Engine:
         last = min(total - 1, first + max(1, batch // j.piece) - 1)
         if j.diag.get("failures"):
             last = first
+        for i in range(first + 1, last + 1):
+            if j.handle.have_piece(i):
+                last = i - 1
+                break
+        j.web_span = (first, last)
         j.web_task = asyncio.create_task(self.fetch_web(j, first, last))
         self.tasks.add(j.web_task)
 
@@ -726,6 +749,8 @@ class Engine:
             self.binding = binding
         else:
             self.session.reopen_network_sockets(0)
+            if not self.session.is_dht_running():
+                self.session.apply_settings({"enable_dht": True})
             self.rebinds += 1
         self.dht_nodes = None
         self.next_rebind = now + 90 * 2**self.rebinds
@@ -745,8 +770,8 @@ class Engine:
             j.web_task.cancel()
         j.handle.pause()
         j.scouting = False
-        j.state = "queued"
-        j.retry = float("inf")
+        j.state = "standby"
+        j.speed = j.upload = j.web_rate = j.peers = 0
 
     def tick(self):
         now = time.monotonic()
@@ -782,9 +807,7 @@ class Engine:
         slots = self.slots
         scouting = 0
         for j in list(self.jobs.values()):
-            if j.key not in self.jobs or (
-                j.state == "queued" and j.retry == float("inf") and not j.readers
-            ):
+            if j.key not in self.jobs or (j.state == "standby" and not j.readers):
                 continue
             h = j.handle
             st = h.status(0)

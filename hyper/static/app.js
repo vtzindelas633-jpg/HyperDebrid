@@ -105,7 +105,7 @@ function action(parent,label,path){
 }
 const states={partial:'Episódios em cache',cached:'Em cache',processing:'Metadados',queued:'Na fila',downloading:'Baixando',failed:'Falha'}
 function job(p,j){
-  const r=row(p,j.name,[states[j.status],j.reason,j.size?bytes(j.bytes)+' de '+bytes(j.size):'',j.speed?bytes(j.speed)+'/s':''].filter(Boolean).join(' • '))
+  const r=row(p,j.name,[(j.standby?'Em espera':states[j.status]),j.reason,j.size?bytes(j.bytes)+' de '+bytes(j.size):'',j.speed?bytes(j.speed)+'/s':''].filter(Boolean).join(' • '))
   if(j.size && j.status!=='cached')el('progress',null,r.firstChild).value=j.bytes/j.size
   if(p.id==='jobs')action(r,'Remover','/admin/jobs/'+j.id)
 }
@@ -180,7 +180,7 @@ function render(data){
   row($('network'),'DHT',net.dht?'Em execução':'Desativada',net.nodes===null?'Aguardando':net.nodes+' nós')
   list('libtorrent',data.jobs,'Sem torrents.',(p,j)=>{
     const d=j.diagnostics
-    const parts=[states[j.status],d.metadata?'Com metadados':'Aguardando metadados',
+    const parts=[(j.standby?'Em espera':states[j.status]),d.metadata?'Com metadados':'Aguardando metadados',
       j.peers+' peers conectados',d.seeds+' seeds',d.known+' peers conhecidos',d.candidates+' candidatos',
       d.trackers+' trackers',d.announces+' anúncios',d.tracker_peers+' peers reportados pelos trackers',d.dht_peers+' reportados pela DHT',
       d.tracker_errors+' falhas de tracker',d.tracker_error?'Último código '+d.tracker_error+' • '+d.tracker_message:'',

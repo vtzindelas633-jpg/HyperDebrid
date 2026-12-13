@@ -147,6 +147,7 @@ def verify(root):
             ]
         )
         assert dimensions[mid].encode() in frames and frames.count(b"\n0,") == 24
+        assert status["jobs"][0]["diagnostics"]["metadata"]
         again = client.get(url, headers={"Range": "bytes=0-65535"})
         assert again.status_code == 206 and again.content == result.content[:65536]
         print(

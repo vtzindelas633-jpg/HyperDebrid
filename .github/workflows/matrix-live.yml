@@ -1,0 +1,41 @@
+name: MatriX live transfer
+on:
+  pull_request:
+    paths:
+      - 'hyper/matrix.py'
+      - 'tests/matrix_live.py'
+      - '.github/workflows/matrix-live.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install -r requirements-dev.txt
+      - name: Verify official MatriX release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          asset=$(gh api repos/YouROK/TorrServer/releases/tags/MatriX.152 --jq '.assets[] | select(.name=="TorrServer-linux-amd64") | .digest')
+          [[ "$asset" =~ ^sha256:[a-f0-9]{64}$ ]]
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 100000000 "https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-linux-amd64" -o "$RUNNER_TEMP/matrix"
+          printf '%s  %s\n' "${asset#sha256:}" "$RUNNER_TEMP/matrix" | sha256sum -c -
+          chmod 700 "$RUNNER_TEMP/matrix"
+          "$RUNNER_TEMP/matrix" --version
+      - name: Verify live transfer, integrity and seeking
+        env:
+          PYTHONPATH: .
+        run: python tests/matrix_live.py "$RUNNER_TEMP/matrix"

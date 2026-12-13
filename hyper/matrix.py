@@ -77,7 +77,8 @@ class MatrixClient:
                     response.status_code != 206
                     or response.headers.get("content-range")
                     != f"bytes {start}-{end}/{size}"
-                    or response.headers.get("content-encoding", "identity") != "identity"
+                    or response.headers.get("content-encoding", "identity")
+                    != "identity"
                 ):
                     raise ValueError("Range inválido no MatriX")
                 remaining = end - start + 1

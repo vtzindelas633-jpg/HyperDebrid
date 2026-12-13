@@ -1,7 +1,7 @@
 services:
   hyperdebrid:
     build: .
-    image: hyperdebrid:1.0.0
+    image: hyperdebrid:1.1.0
     init: true
     restart: unless-stopped
     read_only: true
@@ -11,7 +11,7 @@ services:
     volumes:
       - hyper_data:/data
     ports:
-      - "127.0.0.1:${LOCAL_PORT:-3000}:3000"
+      - "${BIND_IP:-127.0.0.1}:${LOCAL_PORT:-3000}:3000"
       - "${BT_PORT:-6881}:6881/tcp"
       - "${BT_PORT:-6881}:6881/udp"
     environment:

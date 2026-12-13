@@ -109,7 +109,34 @@ function job(p,j){
   if(j.size && j.status!=='cached')el('progress',null,r.firstChild).value=j.bytes/j.size
   if(p.id==='jobs')action(r,'Remover','/admin/jobs/'+j.id)
 }
+$('power').onclick=async()=>{
+  const mode=$('power').dataset.mode
+  try{
+    $('power').disabled=true
+    await api('/admin/power/'+mode,'POST',{})
+    await refresh()
+  }catch(e){toast(e.message)}finally{$('power').disabled=false}
+}
+$('purge').onclick=async()=>{
+  if(!confirm('Apagar torrents completos fora de reprodução para todos os usuários?'))return
+  try{
+    const result=await api('/admin/cache','DELETE')
+    toast(result.removed+' torrents removidos')
+    await refresh()
+  }catch(e){toast(e.message)}
+}
 function render(data){
+  const cloud=data.cloud
+  $('server').textContent='HyperDebrid '+(cloud.enabled?'ligado':'desligado')
+  $('mode').textContent=cloud.platform+' / 1080p'
+  $('power').dataset.mode=cloud.enabled?'off':'on'
+  $('power').textContent=cloud.enabled?'Desligar servidor':'Ligar servidor'
+  $('address').textContent=cloud.local?'Acesso local • Execute scripts/lan.sh para usar a TV':data.base
+  $('signals').replaceChildren()
+  el('span',cloud.peers+' peers • '+cloud.limit+' vagas de download',$('signals'))
+  cloud.checks.forEach((v,i)=>el('span','Comet '+(i+1)+' • '+(!v?'Desativado':v.ok?'Online · '+v.ms+' ms':'Sem resposta'),$('signals'),v&&!v.ok?'warn':''))
+  $('budget').textContent='Limite efetivo de '+bytes(cloud.capacity)+' conforme a cota e o espaço livre.'
+
   const sum=k=>data.jobs.reduce((a,j)=>a+j[k],0)
   const down=sum('speed'),up=sum('upload')
   const active=data.jobs.filter(j=>['processing','downloading'].includes(j.status))
@@ -126,6 +153,7 @@ function render(data){
   chart()
   $('resources').replaceChildren()
   for(const [name,n] of [['CPU',data.cpu],['RAM',data.ram]]){
+    if(n===null){row($('resources'),name,'','Sem leitura');continue}
     el('progress',null,row($('resources'),name,'',fmt(n)+'%').firstChild).value=n/100
   }
   row($('resources'),'Espaço livre','',bytes(data.free))

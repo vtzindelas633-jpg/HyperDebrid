@@ -151,6 +151,12 @@ def test_progress(tmp_path, monkeypatch):
         )
         assert client.get(url, headers={"Range": "bytes=999999999-"}).status_code == 416
         assert client.head(url).headers["content-length"] == str(len(expected))
+        multi = client.get(url, headers={"Range": "bytes=0-25, 10000-10099"})
+        assert multi.status_code == 206 and multi.headers["content-type"].startswith(
+            "multipart/byteranges"
+        )
+        assert expected[:26] in multi.content and expected[10000:10100] in multi.content
+        assert int(multi.headers["content-length"]) == len(multi.content)
         wait_for(lambda: all(j.state == "cached" for j in engine.jobs.values()), 35)
         assert (
             client.get(check, headers=headers).json()["data"]["items"][0]["status"]

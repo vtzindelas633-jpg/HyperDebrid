@@ -70,6 +70,7 @@ class State:
             CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY, uid TEXT, expiry INTEGER, choices TEXT, selected TEXT);
             CREATE INDEX IF NOT EXISTS tickets_expiry ON tickets(expiry);
             CREATE TABLE IF NOT EXISTS history(ts INTEGER, uid TEXT, name TEXT, hash TEXT, bytes INTEGER, failed INTEGER);
+            CREATE TABLE IF NOT EXISTS provider_settings(id INTEGER PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, value TEXT);
         """)
         row = self.sql("SELECT value FROM settings WHERE id=1").fetchone()

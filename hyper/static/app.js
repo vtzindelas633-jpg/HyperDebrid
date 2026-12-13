@@ -127,7 +127,7 @@ $('purge').onclick=async()=>{
 }
 function render(data){
   const last=data.last_search
-  if(last)$('lastSearch').textContent=last.id+' • '+last.raw+' brutos • '+last.shown+' exibidos • '+last.dropped+' descartados • '+last.errors+' falhas'
+  if(last)$('lastSearch').textContent=last.id+' • '+'Brutos '+last.raw+' • Exibidos '+last.shown+' • Descartados '+last.dropped+' • Falhas '+last.errors
   const cloud=data.cloud
   $('server').textContent='HyperDebrid '+(cloud.enabled?'ligado':'desligado')
   $('mode').textContent=cloud.platform+' / 1080p'
@@ -301,11 +301,11 @@ function report(r){
   $('report').hidden=false
   const total=Object.values(r.counts).reduce((a,b)=>a+b,0)
   $('searchTitle').textContent=r.id+' • '+date(r.ts)
-  $('explain').textContent=total+' brutos • '+r.accepted+' aceitos • '+r.drops.length+' descartados • '+r.shown+' exibidos. '+(r.shown?'Sob demanda depende de peers ou web seed.':total?'Confira os descartes abaixo.':Object.keys(r.errors).length?'Falha ou resposta vazia. Confira cada provedor.':Object.keys(r.counts).length===1?'Sem fonte complementar ou Comet ativo e sem item local correspondente.':'Nenhuma fonte consultada retornou itens.')
+  $('explain').textContent='Brutos '+total+' • Aceitos '+r.accepted+' • Descartados '+r.drops.length+' • Exibidos '+r.shown+'. '+(r.shown?'Sob demanda depende de peers ou web seed.':total?'Confira os descartes abaixo.':Object.keys(r.errors).length?'Falha ou resposta vazia. Confira cada provedor.':Object.keys(r.counts).length===1?'Sem fonte complementar ou Comet ativo e sem item local correspondente.':'Nenhuma fonte consultada retornou itens.')
   const target=$('providersReport')
   target.replaceChildren()
   for(const [key,err] of Object.entries(r.errors))row(target,key,err,'Falha')
-  for(const [key,count] of Object.entries(r.counts))row(target,key,'',count+' resultados')
+  for(const [key,count] of Object.entries(r.counts))row(target,key,'',count+(count===1?' resultado':' resultados'))
   list('candidates',r.available,'Nenhuma fonte elegível.',(p,v)=>row(p,v.provider+' • '+v.hash,[v.metadata?'Metadados presentes':'Metadados pendentes',v.peers==null?'Peers não medidos':v.peers+' peers',v.seeds==null?'Seeders desconhecidos':v.seeds+' seeders informados'].join(' • '),v.status))
   const reasons=$('rejected')
   reasons.replaceChildren()

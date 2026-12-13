@@ -86,6 +86,7 @@ def commands(cfg, ip):
                 hd[key] = cfg[key]
     for name in (
         "TITLE_URLS",
+        "WIKIDATA_TITLES",
         "TRACKERS",
         "ARCHIVE_ITEMS",
         "START_TIMEOUT",

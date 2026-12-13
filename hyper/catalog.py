@@ -122,12 +122,14 @@ class Catalog:
                     "SCRAPE_" + name, "false"
                 ).lower() in ("true", "live", "both"):
                     self.defaults[name] = [
-                        str(x) for x in ids if str(x) not in ("all", "*")
+                        str(x)
+                        for x in ids
+                        if str(x).strip().lower() not in ("all", "*", "")
                     ][:16]
         state.sql(
             "CREATE TABLE IF NOT EXISTS hyper_titles(id TEXT PRIMARY KEY,stamp INTEGER,body TEXT)"
         )
-        row = state.sql("SELECT value FROM settings WHERE id=2").fetchone()
+        row = state.sql("SELECT value FROM provider_settings WHERE id=2").fetchone()
         self.selected = json.loads(row[0]) if row else self.defaults
 
     async def read(self, url, params=None, headers=None, xml=False):
@@ -199,8 +201,41 @@ class Catalog:
                 errors[f"Títulos {i + 1}"] = failure(exc)
                 return [], ""
 
+        async def translated():
+            if (
+                os.getenv("WIKIDATA_TITLES", "true").lower() != "true"
+                or "https://v3-cinemeta.strem.io" not in self.urls
+            ):
+                return [], ""
+            # base has already passed the add-on/admin IMDb numeric validation.
+            query = (
+                'SELECT DISTINCT ?name WHERE { ?film wdt:P345 "'
+                + base
+                + '" . { ?film wdt:P1476 ?name } UNION { ?film rdfs:label|skos:altLabel ?name . FILTER(LANG(?name) IN ("pt-br","pt","en")) } } LIMIT 12'
+            )
+            try:
+                async with asyncio.timeout(2.5):
+                    data = await self.read(
+                        "https://query.wikidata.org/sparql",
+                        {"query": query, "format": "json"},
+                        {
+                            "User-Agent": "HyperDebrid/2.0 (https://github.com/vtzindelas633-jpg/HyperDebrid)"
+                        },
+                    )
+                    bindings = data["results"]["bindings"]
+                    names = [b["name"] for b in bindings]
+                    names.sort(
+                        key=lambda n: (
+                            n.get("xml:lang", "").lower() not in ("pt-br", "pt")
+                        )
+                    )
+                    return aliases({"aliases": [n["value"] for n in names]}), ""
+            except ERRORS as exc:
+                errors["Títulos alternativos"] = failure(exc)
+                return [], ""
+
         results = await asyncio.gather(
-            *(get(i, url) for i, url in enumerate(self.urls))
+            *(get(i, url) for i, url in enumerate(self.urls)), translated()
         )
         names = list(dict.fromkeys(n for group, _ in results for n in group))[:8]
         year = next((y for _, y in results if y.isdigit()), "")
@@ -254,8 +289,15 @@ class Catalog:
                     for name in providers:
                         workers.create_task(lookup(name, mid.split(":")[0], 1))
                     names, year = await self.titles(kind, mid, errors)
+                    queries = names[:4]
+                    if names and kind == "series":
+                        _, season, episode = mid.split(":")
+                        queries = [
+                            f"{names[0]} S{int(season):02}E{int(episode):02}",
+                            *queries,
+                        ]
                     for name in providers:
-                        for i, title in enumerate(names[:4], 2):
+                        for i, title in enumerate(queries, 2):
                             workers.create_task(lookup(name, title, i))
         except TimeoutError:
             errors["Busca complementar"] = "Tempo esgotado"

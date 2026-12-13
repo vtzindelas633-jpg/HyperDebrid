@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import time
 import weakref
 
@@ -36,6 +37,26 @@ def byte_range(value, size):
     if a > b:
         raise error
     return a, b
+
+
+def ranges(value, size):
+    if not value or "," not in value:
+        return [byte_range(value, size)]
+    unit, _, spec = value.partition("=")
+    parts = spec.split(",")
+    if unit.lower() != "bytes" or len(parts) > 8:
+        return [byte_range(value, size)]
+    valid = []
+    for part in parts:
+        try:
+            span = byte_range("bytes=" + part.strip(), size)
+        except HTTPException:
+            if not re.fullmatch(r"[0-9]{1,19}-[0-9]{0,19}", part.strip()):
+                raise
+            continue
+        if span not in valid:
+            valid.append(span)
+    return valid or [byte_range(value, size)]
 
 
 def window(rate, demand, jitter):
@@ -104,7 +125,7 @@ async def probe(job, file, path):
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=height,width,codec_name",
+        "stream=height,width,codec_name,field_order",
         "-of",
         "json",
         str(path),
@@ -118,13 +139,19 @@ async def probe(job, file, path):
             proc.kill()
             await proc.wait()
     videos = json.loads(stdout).get("streams", [])
+    if not videos:
+        raise ValueError("Cabeçalho insuficiente")
     if (
-        not videos
+        videos[0].get("field_order") in ("tt", "bb", "tb", "bt")
         or not 720 < videos[0].get("height", 0) <= 1080
         or videos[0].get("width") != 1920
         or videos[0].get("codec_name") not in ("h264", "hevc", "av1")
     ):
-        raise ValueError
+        v = videos[0]
+        job.invalid[idx] = (
+            f"Vídeo incompatível • {v.get('width')}×{v.get('height')} • {v.get('codec_name')} • {v.get('field_order', '')}"
+        )
+        raise ValueError(job.invalid[idx])
     job.probes[idx] = 1080
     return job.probes[idx]
 
@@ -213,7 +240,8 @@ class HyperStream:
                             if choice.get("res", height) != height:
                                 raise ValueError
                             value = request.headers.get("range")
-                            a, b = byte_range(value, f["size"])
+                            spans = ranges(value, f["size"])
+                            a, b = spans[0]
                             await buffer(j, f, a, min(b - a + 1, MB), 4 * MB)
                         j.diag.pop("playback", None)
                         j.failures.pop(tuple(choice.get("episode") or []), None)
@@ -231,13 +259,43 @@ class HyperStream:
                             if path.suffix.lower() == ".mp4"
                             else "video/x-matroska",
                         }
-                        if value:
+                        frames = []
+                        tail = b""
+                        if len(spans) > 1:
+                            boundary = secrets.token_hex(16)
+                            for first, last in spans:
+                                frames.append(
+                                    f"--{boundary}\r\nContent-Type: {headers['Content-Type']}\r\nContent-Range: bytes {first}-{last}/{f['size']}\r\n\r\n".encode()
+                                )
+                            tail = f"--{boundary}--\r\n".encode()
+                            headers["Content-Type"] = (
+                                "multipart/byteranges; boundary=" + boundary
+                            )
+                            headers["Content-Length"] = str(
+                                len(tail)
+                                + sum(
+                                    len(frame) + end - start + 3
+                                    for frame, (start, end) in zip(
+                                        frames, spans, strict=True
+                                    )
+                                )
+                            )
+                        elif value:
                             headers["Content-Range"] = f"bytes {a}-{b}/{f['size']}"
                         status = 206 if value else 200
                         if request.method == "HEAD":
                             return Response(headers=headers, status_code=status)
                         response = self.transfer(
-                            uid, j, f, path, a, b, headers, status, requested
+                            uid,
+                            j,
+                            f,
+                            path,
+                            spans,
+                            frames,
+                            tail,
+                            headers,
+                            status,
+                            requested,
                         )
                         handed_off = True
                         return response
@@ -262,12 +320,25 @@ class HyperStream:
             if not handed_off:
                 self.slots.release()
 
-    def transfer(self, uid, j, f, path, a, b, headers, status, requested):
+    def transfer(
+        self, uid, j, f, path, spans, frames, tail, headers, status, requested
+    ):
         start = time.monotonic()
         stats = {"name": f["name"], "bytes": 0, "speed": 0, "failed": False}
         self.active[id(stats)] = stats
 
         async def chunks():
+            for i, (start, end) in enumerate(spans):
+                if frames:
+                    yield frames[i]
+                async for data in segment(start, end):
+                    yield data
+                if frames:
+                    yield b"\r\n"
+            if tail:
+                yield tail
+
+        async def segment(a, b):
             pos = a
             recent = 0
             jitter = 0
@@ -276,7 +347,7 @@ class HyperStream:
                 cached = j.state == "cached"
                 piece_index = -1
                 sampled = 0
-                delivered = 0
+                delivered = stats["bytes"]
                 with path.open("rb", buffering=0) as source:
                     source.seek(a)
                     while pos <= b:

@@ -17,6 +17,7 @@ services:
     environment:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
       COMET_URLS: ${COMET_URLS:-http://comet:8000}
+      WIKIDATA_TITLES: ${WIKIDATA_TITLES:-true}
       TITLE_URLS: ${TITLE_URLS-https://v3-cinemeta.strem.io}
       SCRAPE_JACKETT: ${SCRAPE_JACKETT:-false}
       JACKETT_URL: ${JACKETT_URL:-http://jackett:9117}

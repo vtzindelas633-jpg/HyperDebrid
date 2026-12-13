@@ -82,6 +82,8 @@ def run(root, first, second):
                     "0:v:0",
                     "-c",
                     "copy",
+                    "-fflags",
+                    "+bitexact",
                     file,
                 ],
                 check=True,
@@ -90,6 +92,7 @@ def run(root, first, second):
             shutil.copyfile(clip, file)
         episodes.append((f"tt9000011:{season}:{ep}", file))
     key = publish(server, root, folder / "tt9000011.torrent", [p for _, p in episodes])
+    print("BTIH do pacote", key)
     cases.extend((mid, p, key) for mid, p in episodes)
     hits = verified = 0
     app = create(local)

@@ -420,9 +420,10 @@ def create(session_factory=None):
         if search.pending:
             raise HTTPException(409, "Aguarde a busca em andamento")
         s.sql(
-            "INSERT OR REPLACE INTO settings VALUES(2,?)", (json.dumps(body.selected),)
+            "INSERT OR REPLACE INTO provider_settings VALUES(2,?)",
+            (json.dumps(body.selected),),
         )
-        s.sql("INSERT OR REPLACE INTO settings VALUES(3,?)", (body.archive,))
+        s.sql("INSERT OR REPLACE INTO provider_settings VALUES(3,?)", (body.archive,))
         cat.selected = body.selected
         e.sources.configure(body.archive)
         search.cache.clear()

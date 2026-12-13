@@ -1,6 +1,7 @@
 import asyncio
 import json
 import math
+import os
 import re
 import time
 from collections import OrderedDict
@@ -35,6 +36,11 @@ def labels(title):
         "720p|480p|1080i|4320p|8k|2160p?|4k|uhd|3840x2160|4096x2160"
     ):
         return None
+    title = re.sub(
+        r"\b(?:legendas?|subs?|subtitles?)[: ]+(?:pt|por) ?br\b|\b(?:pt|por) ?br (?:subs?|subtitles?|legendas?)\b",
+        "",
+        title,
+    )
     brazil = has(
         r"pt ?br|por ?br|pt brazil|portugu[eê]s (?:brasileiro|brasil)|brazilian portuguese"
     )
@@ -121,7 +127,11 @@ def parse(item, episode, reasons=None):
         return reject("Temporada ou episódio divergente")
     if re.search(r"(?i)\bsample\b", title):
         return reject("Amostra")
-    context = " ".join(str(v)[:512] for v in fields + [item.get("resolution")] if v)
+    context = " ".join(
+        str(v)[:512] for v in fields + [item.get("resolution"), desc] if v
+    )
+    if episode and not episode_match(context, episode, False):
+        return reject("Temporada ou episódio divergente")
     pixels = item.get("_pixels")
     if isinstance(pixels, tuple):
         w, h = pixels
@@ -130,7 +140,12 @@ def parse(item, episode, reasons=None):
         context += " 1080p"
     metadata = labels(context)
     if not metadata:
-        return reject("Resolução incompatível ou sem indicação de Full HD")
+        if re.search(
+            r"(?i)\b(?:480p|720p|1080i|2160p?|4320p|4k|8k|uhd|3840x2160|4096x2160)\b",
+            context,
+        ):
+            return reject("Resolução incompatível")
+        return reject("Sem indicação de Full HD")
     seeds = re.search(r"👤\s*(\d{1,9})", desc)
     number = item.get("Seeders", item.get("seeders"))
     size = hints.get("videoSize") or item.get("size") or item.get("Size")
@@ -206,6 +221,7 @@ class Search:
         self.status = {}
         self.catalog = Catalog(state, self.client)
         self.reports = OrderedDict()
+        self.capacity = 16 if os.getenv("HYPERCLOUD_MODE") else 64
         self.latest = None
         state.sql(
             "CREATE TABLE IF NOT EXISTS hyper_cache(mid TEXT PRIMARY KEY,created INTEGER,rows TEXT)"
@@ -275,16 +291,60 @@ class Search:
             **extras,
         }
         if mid in sources.errors:
-            errors["Archive"] = sources.errors[mid]
+            errors["Archive"] = sources.errors.pop(mid)
         for i in indexes:
+            if self.status[i].get("count", 0) > 500:
+                errors[f"Comet {i + 1}"] = (
+                    f"Limite de 500 • {self.status[i]['count'] - 500} excedentes"
+                )
             if not self.status[i]["ok"]:
                 errors[f"Comet {i + 1}"] = self.status[i]["error"]
         unique = {}
         drops = []
+        resolved = {}
         for provider, group in groups.items():
             for n, item in enumerate(group, 1):
                 reasons = []
                 row = parse(item, episode, reasons)
+                if not row and reasons[0] in (
+                    "Sem indicação de Full HD",
+                    "Nome ausente ou excessivo",
+                ):
+                    k = str(item.get("infoHash") or item.get("InfoHash") or "").lower()
+                    j = self.engine.jobs.get(k)
+                    entry = sources.entries.get(k)
+                    files = (
+                        j.files
+                        if j and j.files
+                        else [
+                            dict(index=i, name=name, path=name, size=size)
+                            for i, name, size in entry.videos
+                        ]
+                        if entry
+                        else []
+                    )
+                    try:
+                        f = select(
+                            files, dict(episode=episode, idx=item.get("fileIdx"))
+                        )
+                    except ValueError:
+                        pass
+                    else:
+                        hints = dict(filename=f["name"], videoSize=f["size"])
+                        resolution = (
+                            "1080p"
+                            if j and f["index"] in j.probes
+                            else item.get("resolution")
+                        )
+                        row = parse(
+                            dict(
+                                item,
+                                behaviorHints=hints,
+                                resolution=resolution,
+                                fileIdx=f["index"],
+                            ),
+                            episode,
+                        )
                 if not row:
                     drops.append([provider, n, reasons[0]])
                     continue
@@ -293,7 +353,7 @@ class Search:
                 row["archive"] = bool(source and source.item)
                 row["provider"] = provider
                 row["number"] = n
-                if source and episode:
+                if source and episode and key not in resolved:
                     try:
                         f = select(
                             [
@@ -305,10 +365,17 @@ class Search:
                     except ValueError:
                         drops.append([provider, n, "Episódio ausente nos metadados"])
                         continue
+                    resolved[key] = f
+                if key in resolved:
+                    f = resolved[key]
                     row.update(idx=f["index"], size=f["size"], title=f["name"])
                 if key in unique:
                     prev = unique[key]
                     prev["trackers"] = sorted(set(row["trackers"] + prev["trackers"]))
+                    if not prev["language"] and row["language"]:
+                        prev["language"] = row["language"]
+                    if not prev["tags"]:
+                        prev["tags"] = row["tags"]
                     if row["seeds"] is not None:
                         prev["seeds"] = max(row["seeds"], prev["seeds"] or 0)
                     drops.append([provider, n, "Hash repetido"])
@@ -347,16 +414,23 @@ class Search:
             drops=drops,
         )
         self.reports.move_to_end(mid)
-        if len(self.reports) > 64:
-            self.reports.popitem(last=False)
         ttl = self.s.options["ttl"] if rows else 10
         self.cache[mid] = (time.monotonic() + ttl, rows)
         self.cache.move_to_end(mid)
-        if len(self.cache) > 64:
-            self.cache.popitem(last=False)
+        if len(self.cache) > self.capacity:
+            expired, _ = self.cache.popitem(last=False)
+            self.reports.pop(expired, None)
 
     def evaluate(self, mid):
-        report = self.reports.get(mid, {})
+        report = self.reports.get(
+            mid,
+            dict(
+                id=mid,
+                counts={},
+                errors={"Busca": "Resultado expirado"},
+                ts=int(time.time()),
+            ),
+        )
         drops = list(report.get("drops", []))
         viable = []
         availability = []
@@ -367,6 +441,7 @@ class Search:
                 try:
                     file = select(j.files, row)
                     row["idx"] = file["index"]
+                    reason = j.invalid.get(file["index"])
                 except ValueError:
                     reason = "Arquivo ou episódio ausente no torrent"
             cached = cached_file(j, row)
@@ -379,7 +454,7 @@ class Search:
                     < 45
                 )
             ):
-                reason = j.reason or j.diag.get("playback") or "Falha recente"
+                reason = reason or j.reason or j.diag.get("playback") or "Falha recente"
             if (
                 not cached
                 and row["seeds"] == 0
@@ -464,7 +539,8 @@ class Search:
                     other
                     for other in ranked
                     if other != row
-                    and all(other[k] == row[k] for k in ("res", "language", "tags"))
+                    and all(other[k] == row[k] for k in ("res", "language"))
+                    and set(row["tags"]) <= set(other["tags"])
                 ][:2]
                 j = jobs.get(row["hash"])
                 cached = cached_file(j, row)

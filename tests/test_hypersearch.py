@@ -51,6 +51,14 @@ def test_incomplete():
     )
     assert parse({"infoHash": h, "title": "Show.S03.1080p"}, [1, 1]) is None
     assert parse({"infoHash": h, "title": "Show.S03.1080p"}, [3, 1])
+    assert (
+        parse({"infoHash": h, "title": "Film.1080p.Legendas.PT-BR"}, [])["language"]
+        == ""
+    )
+    assert (
+        parse({"infoHash": h, "description": "Curta\n1080p PT-BR"}, [])["language"]
+        == "PT-BR"
+    )
 
 
 def test_identity():

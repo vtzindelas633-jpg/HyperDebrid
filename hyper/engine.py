@@ -109,6 +109,7 @@ class Job:
     peers: int = 0
     reason: str = ""
     probes: dict = field(default_factory=dict)
+    invalid: dict = field(default_factory=dict)
 
     persisted: int = 0
     web_bytes: int = 0
@@ -601,7 +602,19 @@ class Engine:
                 j.attempts = 0
             if j.state in ("failed", "queued"):
                 continue
-            if not st.is_seeding and not st.num_peers and now - j.announced >= 30:
+            if (
+                j.state in ("cached", "partial")
+                and not j.readers
+                and time.time() - j.last > 90
+                and not st.paused
+            ):
+                h.pause()
+            if (
+                j.state != "partial"
+                and not st.is_seeding
+                and not st.num_peers
+                and now - j.announced >= 30
+            ):
                 j.announced = now
                 h.force_reannounce()
                 if self.session.is_dht_running():

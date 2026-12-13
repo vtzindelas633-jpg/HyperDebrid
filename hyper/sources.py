@@ -177,7 +177,7 @@ class Sources:
                     self.unmapped.append(key)
             except (OSError, RuntimeError, ValueError, TypeError, KeyError):
                 state.event("Arquivo .torrent inválido")
-        row = state.sql("SELECT value FROM settings WHERE id=3").fetchone()
+        row = state.sql("SELECT value FROM provider_settings WHERE id=3").fetchone()
         self.configure(row[0] if row else "")
 
     def configure(self, custom):
@@ -270,7 +270,11 @@ class Sources:
         aliases = [":".join(parts[:i]) for i in range(len(parts), 0, -1)]
         keys = [key for name in aliases for key in self.local.get(name, [])]
         self.errors.pop(mid, None)
-        for item in [v for name in aliases for v in self.archives.get(name, [])][:8]:
+        items = list(
+            dict.fromkeys(v for name in aliases for v in self.archives.get(name, []))
+        )[:8]
+
+        async def load(item):
             if item not in self.loaded:
                 try:
                     async with asyncio.timeout(12):
@@ -300,8 +304,10 @@ class Sources:
                     self.s.event(
                         "Archive • metadados indisponíveis • " + type(exc).__name__
                     )
-                    continue
-            keys.extend(k for k, v in self.entries.items() if v.item == item)
+                    return
+
+        await asyncio.gather(*(load(item) for item in items))
+        keys.extend(k for k, v in self.entries.items() if v.item in items)
         return [
             dict(
                 infoHash=k,

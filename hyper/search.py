@@ -113,7 +113,8 @@ def score(row, profile, job, history):
     seeds = row["seeds"] or 0
     size = row["size"] / GiB
     # Throughput relative to size, using a seed-count heuristic only without measurements.
-    supply = job.speed / 1024**2 if job and job.speed else math.log2(1 + seeds)
+    rate = job.speed + job.web_rate if job else 0
+    supply = rate / 1024**2 if rate else math.log2(1 + seeds)
     reliability = history.get(row["hash"], 0.5)
     compatible = "H.264" in row["tags"] and row["res"] == 1080
     return (
@@ -123,10 +124,11 @@ def score(row, profile, job, history):
             if row.get("archive") and not (job and job.diag.get("failures", 0) >= 2)
             else 0
         )
+        + (300 if job and job.done and rate else 0)
         + (80 if seeds or (job and job.peers) else 0)
         + min(60, 10 * supply / max(1, size / 4))
         + reliability * 60
-        + (65 if "PT-BR" in row["language"] else 0)
+        + (95 if "PT-BR" in row["language"] else 0)
         + ((65 if profile == "h264" else 40) if compatible else 0)
         + (6 if "HEVC" in row["tags"] else 0)
         - (min(40, size * 3) if size else 14)
@@ -141,7 +143,9 @@ class Search:
         self.client = httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,
-            limits=httpx.Limits(max_connections=12, max_keepalive_connections=8),
+            limits=httpx.Limits(
+                max_connections=12, max_keepalive_connections=6, keepalive_expiry=30
+            ),
         )
         self.limit = asyncio.Semaphore(6)
         self.cache = OrderedDict()
@@ -218,18 +222,29 @@ class Search:
                 ):
                     unique[row["hash"]] = row
         ttl = self.s.options["ttl"] if unique else 10
+        if (
+            not unique
+            and mid in self.cache
+            and self.cache[mid][0] + 30 > time.monotonic()
+        ):
+            return
         self.cache[mid] = (time.monotonic() + ttl, list(unique.values())[:150])
         if len(self.cache) > 64:
             self.cache.popitem(last=False)
 
     async def streams(self, kind, mid, user):
-        if mid not in self.cache or self.cache[mid][0] < time.monotonic():
+        now = time.monotonic()
+        existing = self.cache.get(mid)
+        if not existing or existing[0] < now:
             if mid not in self.pending:
                 self.pending[mid] = asyncio.create_task(self.fetch(kind, mid))
                 self.pending[mid].add_done_callback(
                     lambda _: self.pending.pop(mid, None)
                 )
-            await asyncio.shield(self.pending[mid])
+            if not existing or not existing[1] or existing[0] + 30 < now:
+                await asyncio.shield(self.pending[mid])
+            elif mid in self.cache:
+                self.cache.move_to_end(mid)
         history = dict(
             self.s.sql(
                 "SELECT hash,(1.0+sum(1-failed))/(2+count(*)) FROM history GROUP BY hash"
@@ -237,7 +252,7 @@ class Search:
         )
         jobs = self.engine.jobs
         ranked = sorted(
-            self.cache[mid][1],
+            self.cache.get(mid, (0, []))[1],
             key=lambda row: score(row, user["profile"], jobs.get(row["hash"]), history),
             reverse=True,
         )[:24]

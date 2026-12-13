@@ -56,6 +56,15 @@ def valid_url(url, relative):
 class PublicTransport(httpx.AsyncHTTPTransport):
     """Connect to the checked IP without a second DNS lookup, preserving TLS SNI."""
 
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.hosts = {}
+
+    async def aclose(self):
+        await asyncio.gather(
+            super().aclose(), *(p.aclose() for p in self.hosts.values())
+        )
+
     async def handle_async_request(self, request):
         host = request.url.host
         answers = await asyncio.get_running_loop().getaddrinfo(
@@ -67,6 +76,15 @@ class PublicTransport(httpx.AsyncHTTPTransport):
         request.url = request.url.copy_with(host=str(ips[0]))
         request.headers["host"] = host
         request.extensions["sni_hostname"] = host
+        # Pinned requests have IP origins. Never reuse another hostname's TLS session.
+        if host not in self.hosts and len(self.hosts) < 6:
+            self.hosts[host] = httpx.AsyncHTTPTransport(
+                limits=httpx.Limits(
+                    max_connections=3, max_keepalive_connections=1, keepalive_expiry=25
+                )
+            )
+        if host in self.hosts:
+            return await self.hosts[host].handle_async_request(request)
         return await super().handle_async_request(request)
 
 

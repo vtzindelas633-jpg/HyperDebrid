@@ -14,7 +14,7 @@ import httpx
 import libtorrent as lt
 from fastapi import HTTPException
 
-from .cloud import capacity, resources
+from .cloud import capacity, connection_budget, resources, temperature
 from .sources import MIB, Sources, tracker_hints
 from .state import GiB
 
@@ -103,6 +103,7 @@ class Job:
     reason: str = ""
     probes: dict = field(default_factory=dict)
 
+    persisted: int = 0
     web_bytes: int = 0
     web_rate: int = 0
     web_last: float = 0
@@ -158,6 +159,10 @@ class Engine:
         self.sources = Sources(state)
         self.dht_nodes = None
         self.dht_sample = 0
+        self.wake = asyncio.Event()
+        self.temp = None
+        self.max_connections = int(os.getenv("CONNECTIONS", "160"))
+        self.connections = self.max_connections
         self.tasks = set()
         self.reads = {}
         self.readers = {}
@@ -213,6 +218,7 @@ class Engine:
 
     def add(self, key, uid, trackers=None):
         now = int(time.time())
+        self.wake.set()
         if key not in self.jobs:
             if len(self.jobs) >= int(os.getenv("MAX_JOBS", "128")):
                 raise HTTPException(503, "Fila cheia")
@@ -221,7 +227,9 @@ class Engine:
             self.s.sql("INSERT INTO jobs VALUES(:hash,:added,:last,:info)", row)
         job = self.jobs[key]
         self.s.sql("INSERT OR IGNORE INTO owners VALUES(?,?)", (key, uid))
-        self.s.sql("UPDATE jobs SET last=? WHERE hash=?", (now, key))
+        if now - job.persisted >= 30:
+            self.s.sql("UPDATE jobs SET last=? WHERE hash=?", (now, key))
+            job.persisted = now
         entry = self.sources.entries.get(key)
         if entry:
             if entry.item:
@@ -352,6 +360,7 @@ class Engine:
             self.s.event("Web seed • " + j.diag["web"])
         finally:
             j.web_task = None
+            self.wake.set()
 
     def pump(self, j, now):
         if not j.archive or j.web_task or now < j.web_retry or j.piece > 8 * MIB:
@@ -451,7 +460,18 @@ class Engine:
             self.dht_sample = now
         if now - self.sampled >= 5:
             self.cpu, self.ram, available = resources()
+            self.temp = temperature()
             self.slots = capacity(self.limit, available, self.cpu)
+            active = any(
+                j.readers or j.state in ("processing", "downloading")
+                for j in self.jobs.values()
+            )
+            budget = connection_budget(
+                self.max_connections, available, self.cpu, self.temp, active
+            )
+            if budget != self.connections:
+                self.session.apply_settings({"connections_limit": budget})
+                self.connections = budget
             self.sampled = now
         slots = self.slots
         for j in list(self.jobs.values()):
@@ -573,4 +593,19 @@ class Engine:
                     cleanup = time.monotonic() + 10
             except Exception as e:
                 self.s.event("Erro no motor • " + type(e).__name__)
-            await asyncio.sleep(0.2 if self.enabled and self.jobs else 0.75)
+            busy = self.enabled and any(
+                j.state in ("processing", "downloading", "queued")
+                for j in self.jobs.values()
+            )
+            delay = (
+                0.08
+                if busy and any(j.readers and not j.files for j in self.jobs.values())
+                else 0.25
+                if busy
+                else 1.5
+            )
+            try:
+                await asyncio.wait_for(self.wake.wait(), delay)
+            except TimeoutError:
+                pass
+            self.wake.clear()

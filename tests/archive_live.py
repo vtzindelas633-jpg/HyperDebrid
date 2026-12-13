@@ -62,6 +62,8 @@ def verify(root):
             ]
         )
         assert b"1920x1080" in frames and frames.count(b"\n0,") == 24
+        again = client.get(url, headers={"Range": "bytes=0-65535"})
+        assert again.status_code == 206 and again.content == result.content[:65536]
         print("24 quadros 1080p decodificados e seeks verificados")
         if os.getenv("FULL_MOVIE") == "1":
             digest = hashlib.sha1(usedforsecurity=False)

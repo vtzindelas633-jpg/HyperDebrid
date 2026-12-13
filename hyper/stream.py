@@ -54,6 +54,25 @@ def select(files, choice):
     return max(videos, key=lambda f: f["size"])
 
 
+def window(rate, demand, jitter):
+    # Give unstable or slow connections a longer lead. Never allocate the window.
+    seconds = 3 + min(6, (jitter + max(0, demand - rate)) * 4 / max(1, rate))
+    return max(MB, min(12 * MB, int(max(rate, demand) * seconds)))
+
+
+def contiguous(job, file, pos):
+    left = file["size"] - pos
+    if job.state == "cached":
+        return left
+    index, offset = divmod(file["offset"] + pos, job.piece)
+    size = 0
+    while size < min(left, 16 * MB) and job.handle.have_piece(index):
+        size += job.piece - offset
+        offset = 0
+        index += 1
+    return min(size, left)
+
+
 async def buffer(job, file, pos, count, lookahead):
     start = file["offset"] + pos
     stop = file["offset"] + file["size"]
@@ -71,7 +90,7 @@ async def buffer(job, file, pos, count, lookahead):
                 job.requested = index
             if job.state == "failed":
                 raise ValueError
-            await asyncio.sleep(0.08)
+            await asyncio.sleep(0.04)
 
 
 async def probe(job, file, path):
@@ -140,6 +159,7 @@ class HyperStream:
         self.engine = engine
         self.locks = weakref.WeakValueDictionary()
         self.active = {}
+        self.start_ms = None
         self.slots = asyncio.Semaphore(int(os.getenv("MAX_STREAMS", "8")))
 
     def record(self, uid, name, j, n, failed):
@@ -149,6 +169,7 @@ class HyperStream:
         )
 
     async def play(self, request, tid, sig):
+        requested = time.monotonic()
         self.s.verify(tid, sig)
         if self.slots.locked():
             raise HTTPException(
@@ -166,7 +187,14 @@ class HyperStream:
                     else json.loads(ticket["choices"])
                 )
                 for choice in choices:
-                    j = self.engine.add(choice["hash"], uid, choice.get("trackers"))
+                    j = self.engine.jobs.get(choice["hash"])
+                    if (
+                        not ticket["selected"]
+                        or not j
+                        or j.state != "cached"
+                        or time.time() - j.last >= 30
+                    ):
+                        j = self.engine.add(choice["hash"], uid, choice.get("trackers"))
                     j.readers += 1
                     try:
                         phase = "metadados"
@@ -180,7 +208,7 @@ class HyperStream:
                             while not j.files:
                                 if j.state == "failed":
                                     raise ValueError
-                                await asyncio.sleep(0.1)
+                                await asyncio.sleep(0.04)
                         phase = "buffer"
                         async with asyncio.timeout(
                             float(os.getenv("START_TIMEOUT", "75"))
@@ -202,10 +230,11 @@ class HyperStream:
                             await buffer(j, f, a, min(b - a + 1, MB), 4 * MB)
                         j.diag.pop("playback", None)
                         self.s.verify(tid, sig)
-                        self.s.sql(
-                            "UPDATE tickets SET selected=? WHERE id=?",
-                            (json.dumps(choice), tid),
-                        )
+                        if not ticket["selected"]:
+                            self.s.sql(
+                                "UPDATE tickets SET selected=? WHERE id=?",
+                                (json.dumps(choice), tid),
+                            )
                         headers = {
                             "Accept-Ranges": "bytes",
                             "Content-Length": str(b - a + 1),
@@ -219,7 +248,9 @@ class HyperStream:
                         status = 206 if value else 200
                         if request.method == "HEAD":
                             return Response(headers=headers, status_code=status)
-                        response = self.transfer(uid, j, f, path, a, b, headers, status)
+                        response = self.transfer(
+                            uid, j, f, path, a, b, headers, status, requested
+                        )
                         handed_off = True
                         return response
                     except (TimeoutError, OSError, ValueError, RuntimeError) as exc:
@@ -238,7 +269,7 @@ class HyperStream:
             if not handed_off:
                 self.slots.release()
 
-    def transfer(self, uid, j, f, path, a, b, headers, status):
+    def transfer(self, uid, j, f, path, a, b, headers, status, requested):
         start = time.monotonic()
         stats = {"name": f["name"], "bytes": 0, "speed": 0, "failed": False}
         self.active[id(stats)] = stats
@@ -247,10 +278,12 @@ class HyperStream:
             pos = a
             recent = 0
             jitter = 0
-            last_rate = j.speed
+            last_rate = j.speed + j.web_rate
             try:
                 cached = j.state == "cached"
                 piece_index = -1
+                sampled = 0
+                delivered = 0
                 with path.open("rb", buffering=0) as source:
                     source.seek(a)
                     while pos <= b:
@@ -258,33 +291,52 @@ class HyperStream:
                         index, offset = divmod(f["offset"] + pos, j.piece)
                         if not cached:
                             count = min(count, j.piece - offset)
-                        jitter = 0.85 * jitter + 0.15 * abs(j.speed - last_rate)
-                        last_rate = j.speed
-                        horizon = 3 + min(5, 5 * jitter / max(1, j.speed))
-                        ahead = max(
-                            MB, min(8 * MB, int(max(recent, j.speed) * horizon))
+                        jitter = 0.85 * jitter + 0.15 * abs(
+                            j.speed + j.web_rate - last_rate
                         )
+                        last_rate = j.speed + j.web_rate
+                        ahead = window(last_rate, recent, jitter)
                         before = time.monotonic()
                         async with asyncio.timeout(
                             float(os.getenv("READ_TIMEOUT", "60"))
                         ):
-                            await buffer(j, f, pos, count, ahead)
+                            if not cached and index != piece_index:
+                                await buffer(j, f, pos, count, ahead)
                             if cached:
                                 data = await asyncio.to_thread(source.read, count)
                             else:
                                 if index != piece_index:
-                                    piece_data = await self.engine.read_verified(
-                                        j, index
-                                    )
+                                    for attempt in range(3):
+                                        try:
+                                            piece_data = (
+                                                await self.engine.read_verified(
+                                                    j, index
+                                                )
+                                            )
+                                            break
+                                        except OSError:
+                                            if attempt == 2:
+                                                raise
+                                            await asyncio.sleep(0.1 * 2**attempt)
                                     piece_index = index
                                 data = piece_data[offset : offset + count]
                             if len(data) != count:
                                 raise OSError("Leitura incompleta")
                         pos += count
                         stats["bytes"] += count
-                        stats["speed"] = int(
-                            stats["bytes"] / max(0.25, time.monotonic() - start)
-                        )
+                        now = time.monotonic()
+                        if not sampled or now - sampled >= 0.5:
+                            if not sampled:
+                                stats["start_ms"] = round((now - requested) * 1000, 1)
+                                if a == 0:
+                                    self.start_ms = stats["start_ms"]
+                            stats["buffer"] = contiguous(j, f, pos)
+                            stats["speed"] = int(
+                                (stats["bytes"] - delivered)
+                                / max(0.05, now - (sampled or start))
+                            )
+                            delivered = stats["bytes"]
+                            sampled = now
                         yield data
                         recent = 0.8 * recent + 0.2 * count / max(
                             0.02, time.monotonic() - before

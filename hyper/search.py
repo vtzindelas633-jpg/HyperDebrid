@@ -118,6 +118,11 @@ def score(row, profile, job, history):
     compatible = "H.264" in row["tags"] and row["res"] == 1080
     return (
         (1000 if cached else 0)
+        + (
+            420
+            if row.get("archive") and not (job and job.diag.get("failures", 0) >= 2)
+            else 0
+        )
         + (80 if seeds or (job and job.peers) else 0)
         + min(60, 10 * supply / max(1, size / 4))
         + reliability * 60
@@ -195,14 +200,21 @@ class Search:
         for group in groups:
             for item in group:
                 row = parse(item, episode)
-                if row and row["hash"] in unique:
+                if not row:
+                    continue
+                source = self.engine.sources.entries.get(row["hash"])
+                row["archive"] = bool(source and source.item)
+                if row["hash"] in unique:
                     prev = unique[row["hash"]]
                     prev["trackers"] = row["trackers"] = sorted(
                         set(row["trackers"] + prev["trackers"])
                     )
-                if row and (
-                    row["hash"] not in unique
-                    or (row["seeds"] or 0) > (unique[row["hash"]]["seeds"] or 0)
+                    if source:
+                        if row["seeds"] is not None:
+                            prev["seeds"] = max(row["seeds"], prev["seeds"] or 0)
+                        continue
+                if row["hash"] not in unique or (row["seeds"] or 0) > (
+                    unique[row["hash"]]["seeds"] or 0
                 ):
                     unique[row["hash"]] = row
         ttl = self.s.options["ttl"] if unique else 10

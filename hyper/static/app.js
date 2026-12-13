@@ -172,7 +172,7 @@ function render(data){
     const parts=[states[j.status],d.metadata?'Com metadados':'Aguardando metadados',
       j.peers+' peers conectados',d.seeds+' seeds',d.known+' peers conhecidos',d.candidates+' candidatos',
       d.trackers+' trackers',d.announces+' anúncios',d.tracker_peers+' peers reportados pelos trackers',d.dht_peers+' reportados pela DHT',
-      d.tracker_errors+' falhas de tracker',d.tracker_error?'Último código '+d.tracker_error:'',
+      d.tracker_errors+' falhas de tracker',d.tracker_error?'Último código '+d.tracker_error+' • '+d.tracker_message:'',
       d.archive?'Archive • '+d.archive+' • '+bytes(d.web_bytes)+' • '+bytes(d.web_rate)+'/s':'',
       d.web,d.playback,d.last_error,j.reason]
     row(p,j.name,parts.filter(Boolean).join(' · '))

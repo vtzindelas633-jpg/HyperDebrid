@@ -93,3 +93,24 @@ def test_local_metadata(tmp_path, monkeypatch):
             job.peers == 0 and not job.handle.url_seeds() and not job.handle.trackers()
         )
         assert job.state == "downloading" and not job.archive
+
+
+def test_archive_survives_result_limit():
+    from hyper.search import parse, score
+
+    common = dict(
+        behaviorHints=dict(filename="Bunny.1080p.H264.PT-BR.mp4"), description="👤 120"
+    )
+    results = [parse(dict(common, infoHash=f"{n:040x}"), []) for n in range(47)]
+    archive = parse(
+        dict(
+            infoHash="f" * 40,
+            behaviorHints=dict(filename="big_buck_bunny_1080p_stereo.ia.mp4"),
+        ),
+        [],
+    )
+    archive["archive"] = True
+    ranked = sorted(
+        results + [archive], key=lambda row: score(row, "h264", None, {}), reverse=True
+    )
+    assert ranked[0] == archive

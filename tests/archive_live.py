@@ -1,4 +1,4 @@
-"""Opt-in live transfer using only the Blender Foundation's CC BY film."""
+"""Live integration transfer using only the Blender Foundation's CC BY film."""
 
 import hashlib
 import os

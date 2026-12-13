@@ -160,6 +160,7 @@ class Engine:
         self.dht_sample = 0
         self.tasks = set()
         self.reads = {}
+        self.readers = {}
         state.sql(
             "CREATE TABLE IF NOT EXISTS archive_sources(hash TEXT PRIMARY KEY,item TEXT)"
         )
@@ -374,8 +375,9 @@ class Engine:
         future = self.reads.get(key)
         if not future:
             future = asyncio.get_running_loop().create_future()
-            self.reads[key] = future
             j.handle.read_piece(index)
+            self.reads[key] = future
+        self.readers[key] = self.readers.get(key, 0) + 1
         try:
             while not future.done():
                 await asyncio.sleep(0.004)
@@ -385,7 +387,9 @@ class Engine:
                 raise OSError("Peça indisponível")
             return data
         finally:
-            if self.reads.get(key) is future and future.done():
+            self.readers[key] -= 1
+            if not self.readers[key]:
+                self.readers.pop(key)
                 self.reads.pop(key, None)
 
     def alerts(self):
@@ -401,7 +405,7 @@ class Engine:
             if not j:
                 continue
             if isinstance(alert, lt.read_piece_alert):
-                future = self.reads.pop((j.key, alert.piece), None)
+                future = self.reads.get((j.key, alert.piece))
                 if future and not future.done():
                     future.set_result(
                         bytes(alert.buffer) if not alert.ec.value() else None
@@ -413,6 +417,7 @@ class Engine:
             elif isinstance(alert, lt.tracker_error_alert):
                 j.diag["tracker_errors"] += 1
                 j.diag["tracker_error"] = alert.error.value()
+                j.diag["tracker_message"] = alert.error.message()[:100]
             elif isinstance(alert, lt.tracker_announce_alert):
                 j.diag["announces"] += 1
             elif isinstance(

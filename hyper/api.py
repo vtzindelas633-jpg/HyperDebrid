@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from http import HTTPStatus
 from pathlib import Path
 from typing import Literal
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -189,7 +190,9 @@ def create(session_factory=None):
 
     @app.post("/v0/store/magnets")
     async def add(body: Magnet, uid=Depends(user)):
-        return dict(data=e.add(infohash(body.magnet), uid).public())
+        key = infohash(body.magnet)
+        hints = parse_qs(urlsplit(body.magnet).query).get("tr", [])
+        return dict(data=e.add(key, uid, hints).public())
 
     @app.get("/v0/store/magnets/check")
     async def check(magnet: list[str] = Query(), uid=Depends(user)):

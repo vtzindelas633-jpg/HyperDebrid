@@ -4,6 +4,7 @@ Callers must supply sanitized, verified v1 torrent metadata and verify every
 piece before publishing it. This module does not register an engine or change
 the default playback path.
 """
+
 import asyncio
 import re
 
@@ -51,9 +52,10 @@ class MatrixClient:
                         raise ValueError("Arquivos divergentes")
                     return item
                 await asyncio.sleep(0.1)
-                item = (await self.http.post(
+                response = await self.http.post(
                     "/torrents", json={"action": "get", "hash": key}
-                )).raise_for_status().json()
+                )
+                item = response.raise_for_status().json()
 
     async def read_range(self, key, file, start, end, consume):
         """Pass bytes to the caller's piece verifier, not directly to Stremio."""
@@ -63,13 +65,18 @@ class MatrixClient:
             raise ValueError("Range inválido")
         async with asyncio.timeout(12):
             async with self.http.stream(
-                "GET", "/stream/media",
+                "GET",
+                "/stream/media",
                 params={"link": key, "index": file["index"] + 1, "play": ""},
-                headers={"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"},
+                headers={
+                    "Range": f"bytes={start}-{end}",
+                    "Accept-Encoding": "identity",
+                },
             ) as response:
                 if (
                     response.status_code != 206
-                    or response.headers.get("content-range") != f"bytes {start}-{end}/{size}"
+                    or response.headers.get("content-range")
+                    != f"bytes {start}-{end}/{size}"
                     or response.headers.get("content-encoding", "identity") != "identity"
                 ):
                     raise ValueError("Range inválido no MatriX")
@@ -84,9 +91,10 @@ class MatrixClient:
 
     async def remove(self, key):
         self.check_hash(key)
-        (await self.http.post(
+        response = await self.http.post(
             "/torrents", json={"action": "rem", "hash": key}
-        )).raise_for_status()
+        )
+        response.raise_for_status()
 
     async def close(self):
         await self.http.aclose()
